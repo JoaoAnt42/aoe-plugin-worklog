@@ -54,6 +54,10 @@ class App:
             "a": self._ask_project,
         }
 
+    @property
+    def tasks(self) -> list[Task]:
+        return self._tasks
+
     def key(self, k: str) -> None:
         if self._handler is not None:
             self._handler(k)
