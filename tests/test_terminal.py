@@ -21,6 +21,8 @@ SGR = re.compile(r"\x1b\[[0-9;]*m")
 LEAVE_ALT_SCREEN = b"\x1b[?1049l"
 SHOW_CURSOR = b"\x1b[?25h"
 WAIT_SECONDS = 20
+SLOW_MARKER = "slow-list"
+RELOAD_SECONDS = 1.5
 
 TODO_TITLE = "Review the quarterly numbers"
 ONGOING_TITLE = "Write the migration"
@@ -103,7 +105,12 @@ def install_plugin_and_fake_tasks(tmp: Path, folder: str, reply: list[dict]) -> 
         "#!/bin/sh\n"
         f'echo "$*" >> {log}\n'
         'if [ "$*" = "list --json" ]; then\n'
+        f"  if [ -e {tmp / SLOW_MARKER} ]; then sleep 1.5; fi\n"
         f"  cat {reply_file}\n"
+        "  exit 0\n"
+        "fi\n"
+        'if [ "$*" = "projects --json" ]; then\n'
+        "  echo '[]'\n"
         "  exit 0\n"
         "fi\n"
         "echo 'tasks: unexpected call' >&2\n"
@@ -193,3 +200,17 @@ def test_list_is_reread_about_every_five_seconds_with_no_keys(tmp_path: Path) ->
         assert before >= 1
         waited = program.until_calls(before + 1, seconds=7)
     assert waited >= 3
+
+
+def test_keys_typed_while_a_tasks_call_runs_are_discarded(tmp_path: Path) -> None:
+    with running(tmp_path, CONFIG_FOLDERS[0], ONE_NEEDS_YOU) as program:
+        program.until(TODO_TITLE.encode())
+        before = program.list_calls()
+        (tmp_path / SLOW_MARKER).touch()
+        os.write(program.fd, b"r")
+        time.sleep(0.2)
+        os.write(program.fd, b"a")
+        program.until_calls(before + 1, seconds=4)
+        time.sleep(RELOAD_SECONDS + 1)
+        calls = program.log.read_text().splitlines()
+    assert not any(call.startswith("projects") for call in calls)
