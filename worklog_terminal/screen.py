@@ -45,16 +45,20 @@ def _task_row(task: Task, arrow: str, now: datetime) -> str:
     return f"{arrow}   #{task.id} {_markers(task, now)}{clean(task.title)}"
 
 
-def _list_lines(view: ViewState, tasks: list[Task], now: datetime) -> tuple[list[str], int | None]:
+def ordered(view: ViewState, tasks: list[Task], now: datetime) -> list[Task]:
     shown = [task for task in tasks if model.needs_you(task, now)] if view.needs_you_only else tasks
+    return sorted(shown, key=lambda t: (_project_label(t).casefold(), _status_rank(t.status), t.id))
+
+
+def _list_lines(view: ViewState, tasks: list[Task], now: datetime) -> tuple[list[str], int | None]:
+    shown = ordered(view, tasks, now)
     if not shown:
         return ["no tasks"], None
-    ordered = sorted(shown, key=lambda t: (_project_label(t).casefold(), _status_rank(t.status), t.id))
     lines: list[str] = []
     focus: int | None = None
     last_project: str | None = None
     last_status: str | None = None
-    for task in ordered:
+    for task in shown:
         label = _project_label(task)
         if label != last_project:
             lines.append(label)
