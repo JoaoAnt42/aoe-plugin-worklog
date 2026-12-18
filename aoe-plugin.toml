@@ -1,0 +1,25 @@
+id = "io.github.joaoant42.worklog"
+name = "Worklog"
+version = "0.1.0"
+api_version = 43
+aoe_version = ">=1.29.0, <2.0.0"
+description = "A terminal view of your tasks worklog as an aoe session. Lists the tasks, acts on them with keys, and reads waiting while something needs you."
+
+capabilities = ["session.integration"]
+
+# aoe takes no plugin path in a command, so the shell finds its config folder, as the Desks plugin does.
+[[agent_integrations]]
+tool = "worklog"
+display_name = "Worklog"
+provider_versions = [">=0.1.0"]
+command = "sh -c 'for d in \"$XDG_CONFIG_HOME/agent-of-empires\" \"$HOME/.config/agent-of-empires\" \"$HOME/.agent-of-empires\"; do p=$d/plugins/io.github.joaoant42.worklog; [ -d \"$p/worklog_terminal\" ] && { export PYTHONPATH=$p; exec python3 -P -s -m worklog_terminal; }; done; echo The Worklog plugin is not installed; exit 1'"
+
+[agent_integrations.launch]
+host_only = true
+
+[agent_integrations.detection]
+mode = "native_or_pane"
+
+[[agent_integrations.detection.pane]]
+status = "waiting"
+regex = "(?m)^[1-9][0-9]* needs? you"
