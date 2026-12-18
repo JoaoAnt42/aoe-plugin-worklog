@@ -203,7 +203,9 @@ DUE_CASES = [
     pytest.param("2026-12-18 after 13:00 UTC", NOON, False, id="timed-after-ahead"),
     pytest.param(" 2026-12-18 12:00 UTC ", NOON, True, id="timed-padded"),
     pytest.param("2026-12-18 12:00 UTC", datetime(2026, 12, 18, 15, 0, tzinfo=PLUS_THREE), True, id="timed-other-zone"),
-    pytest.param("2026-12-18 12:00 UTC", datetime(2026, 12, 18, 14, 59, tzinfo=PLUS_THREE), False, id="timed-other-zone-early"),
+    pytest.param(
+        "2026-12-18 12:00 UTC", datetime(2026, 12, 18, 14, 59, tzinfo=PLUS_THREE), False, id="timed-other-zone-early"
+    ),
     pytest.param("After PR #12 merges", NOON, False, id="merge-condition"),
     pytest.param("Off-peak", NOON, False, id="free-text"),
     pytest.param("2026-13-40", NOON, False, id="invalid-date"),

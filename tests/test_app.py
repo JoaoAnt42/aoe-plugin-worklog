@@ -459,7 +459,10 @@ def test_a_failing_reread_before_done_shows_its_error_and_writes_nothing() -> No
 @pytest.mark.parametrize(
     ("break_list", "expected"),
     [
-        (lambda fake: fake.failing.update(list="tasks: database is locked"), lambda s: s == "tasks: database is locked"),
+        (
+            lambda fake: fake.failing.update(list="tasks: database is locked"),
+            lambda s: s == "tasks: database is locked",
+        ),
         (lambda fake: fake.raw.update(list="{not json"), lambda s: s.startswith("worklog unreadable: ")),
         (lambda fake: fake.raw.update(list='{"a": 1}'), lambda s: s.startswith("worklog unreadable: ")),
     ],

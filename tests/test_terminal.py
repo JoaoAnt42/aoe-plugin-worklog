@@ -94,7 +94,9 @@ def agent_integration() -> dict:
 def install_plugin_and_fake_tasks(tmp: Path, folder: str, reply: list[dict]) -> Path:
     plugin = tmp / folder / "plugins" / PLUGIN_ID
     plugin.mkdir(parents=True)
-    shutil.copytree(ROOT / "worklog_terminal", plugin / "worklog_terminal", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(
+        ROOT / "worklog_terminal", plugin / "worklog_terminal", ignore=shutil.ignore_patterns("__pycache__")
+    )
     bindir = tmp / "bin"
     bindir.mkdir()
     reply_file = tmp / "reply.json"

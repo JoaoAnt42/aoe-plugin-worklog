@@ -92,12 +92,8 @@ def test_no_tasks_shows_no_tasks_and_nothing_needs_you() -> None:
 
 def test_tasks_are_grouped_by_project_then_status_in_fixed_order() -> None:
     statuses = ("todo", "ongoing", "pending", "followup")
-    by_id = {
-        i + 1: make_task(i + 1, project="Acme", status=statuses[i]) for i in range(4)
-    }
-    by_id |= {
-        i + 5: make_task(i + 5, project="Zeta", status=statuses[i]) for i in range(4)
-    }
+    by_id = {i + 1: make_task(i + 1, project="Acme", status=statuses[i]) for i in range(4)}
+    by_id |= {i + 5: make_task(i + 5, project="Zeta", status=statuses[i]) for i in range(4)}
     shuffled = [by_id[i] for i in (3, 6, 1, 8, 2, 5, 4, 7)]
     assert outline(render(shuffled)) == [
         "acme", "todo", 1, "ongoing", 2, "pending", 3, "followup", 4,
@@ -267,9 +263,7 @@ def hostile_tasks() -> list[model.Task]:
             waiting=HOSTILE,
             plan=f"/plans/{HOSTILE}.md",
             links=(model.Link(url=f"https://x.y/{HOSTILE}", label=HOSTILE),),
-            blockers=(
-                model.Blocker(id=2, who=HOSTILE, what=f"{HOSTILE}{wide}", since=HOSTILE),
-            ),
+            blockers=(model.Blocker(id=2, who=HOSTILE, what=f"{HOSTILE}{wide}", since=HOSTILE),),
             followups=(model.FollowUp(id=3, when="now", what=f"{HOSTILE}{wide}"),),
         ),
         make_task(4, status="todo", title=wide),
