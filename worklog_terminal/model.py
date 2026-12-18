@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
+import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 
 
 class ParseError:
@@ -10,6 +12,10 @@ class ParseError:
 
     def __str__(self) -> str:
         return self.reason
+
+
+class _InvalidError(Exception):
+    pass
 
 
 @dataclass(frozen=True)
@@ -53,24 +59,113 @@ class Project:
     subproject: str
 
 
+def _load_list(raw: str) -> list[object] | ParseError:
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as error:
+        return ParseError(f"not json: {error}")
+    if not isinstance(data, list):
+        return ParseError("reply is not a list")
+    return data
+
+
+def _field(item: dict[str, object], key: str, kind: type) -> object:
+    value = item.get(key)
+    if not isinstance(value, kind) or isinstance(value, bool):
+        raise _InvalidError(f"{key} is missing or not a {kind.__name__}")
+    return value
+
+
+def _text(item: dict[str, object], key: str) -> str:
+    return str(_field(item, key, str))
+
+
+def _number(item: dict[str, object], key: str) -> int:
+    return int(str(_field(item, key, int)))
+
+
+def _optional_text(item: dict[str, object], key: str) -> str | None:
+    if item.get(key) is None:
+        return None
+    return _text(item, key)
+
+
+def _objects(item: dict[str, object], key: str) -> list[dict[str, object]]:
+    value = item.get(key)
+    if not isinstance(value, list) or not all(isinstance(entry, dict) for entry in value):
+        raise _InvalidError(f"{key} is missing or not a list of objects")
+    return value
+
+
+def _task(item: dict[str, object]) -> Task:
+    return Task(
+        id=_number(item, "id"),
+        project=_text(item, "project"),
+        subproject=_optional_text(item, "subproject"),
+        status=_text(item, "status"),
+        title=_text(item, "title"),
+        waiting=_optional_text(item, "waiting"),
+        plan=_optional_text(item, "plan"),
+        links=tuple(Link(_text(link, "url"), _optional_text(link, "label")) for link in _objects(item, "links")),
+        blockers=tuple(
+            Blocker(_number(b, "id"), _text(b, "who"), _text(b, "what"), _optional_text(b, "since"))
+            for b in _objects(item, "blockers")
+        ),
+        followups=tuple(
+            FollowUp(_number(f, "id"), _text(f, "when"), _text(f, "what")) for f in _objects(item, "followups")
+        ),
+    )
+
+
 def parse_tasks(raw: str) -> list[Task] | ParseError:
-    raise NotImplementedError
+    items = _load_list(raw)
+    if isinstance(items, ParseError):
+        return items
+    try:
+        return [_task(_as_object(item)) for item in items]
+    except _InvalidError as error:
+        return ParseError(str(error))
+
+
+def _as_object(item: object) -> dict[str, object]:
+    if not isinstance(item, dict):
+        raise _InvalidError("entry is not an object")
+    return item
 
 
 def parse_projects(raw: str) -> list[Project] | ParseError:
-    raise NotImplementedError
+    items = _load_list(raw)
+    if isinstance(items, ParseError):
+        return items
+    try:
+        entries = [_as_object(item) for item in items]
+        return [Project(_text(entry, "project"), _text(entry, "subproject")) for entry in entries]
+    except _InvalidError as error:
+        return ParseError(str(error))
 
 
 def is_due(followup: FollowUp, now: datetime) -> bool:
-    raise NotImplementedError
+    when = followup.when.strip()
+    if re.match(r"now\b", when, re.IGNORECASE):
+        return True
+    timed = re.match(r"(\d{4}-\d{2}-\d{2}) (?:after )?(\d{2}:\d{2}) UTC(?!\w)", when, re.IGNORECASE)
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", when):
+            return datetime.strptime(when, "%Y-%m-%d").astimezone() <= now
+        if timed:
+            moment = datetime.strptime(f"{timed[1]} {timed[2]}", "%Y-%m-%d %H:%M")  # noqa: DTZ007
+            return moment.replace(tzinfo=UTC) <= now
+    except ValueError:
+        return False
+    return False
 
 
 def needs_you(task: Task, now: datetime) -> bool:
-    raise NotImplementedError
+    return bool(task.status == "todo" or task.waiting or any(is_due(f, now) for f in task.followups))
 
 
 def count(tasks: list[Task], now: datetime) -> int:
-    raise NotImplementedError
+    return sum(needs_you(task, now) for task in tasks)
 
 
 @dataclass(frozen=True)
