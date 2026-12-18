@@ -71,3 +71,14 @@ def needs_you(task: Task, now: datetime) -> bool:
 
 def count(tasks: list[Task], now: datetime) -> int:
     raise NotImplementedError
+
+
+@dataclass(frozen=True)
+class ViewState:
+    selected: int | None = None
+    detail: bool = False
+    detail_index: int = 0
+    prompt: str | None = None
+    prompt_text: str = ""
+    status: str = ""
+    needs_you_only: bool = False
