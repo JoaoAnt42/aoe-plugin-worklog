@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/JoaoAnt42/aoe-plugin-worklog/compare/v0.3.0...v0.4.0) (2026-12-19)
+
+
+### Features
+
+* worklog opens on a per-project table, and a project lists its tasks with blockers and follow-ups inline ([#8](https://github.com/JoaoAnt42/aoe-plugin-worklog/issues/8)) ([e757dc3](https://github.com/JoaoAnt42/aoe-plugin-worklog/commit/e757dc34dfa3e9fe0ff025f7733ffde1c5e26486))
+
 ## [0.3.0](https://github.com/JoaoAnt42/aoe-plugin-worklog/compare/v0.2.0...v0.3.0) (2026-12-19)
 
 
