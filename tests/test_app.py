@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from worklog_terminal import screen
 from worklog_terminal.app import App
 from worklog_terminal.tasks_cli import Outcome
 
@@ -477,3 +478,21 @@ def test_a_bad_list_reply_reports_on_the_status_line_and_keeps_the_last_tasks(
     assert expected(app.view.status)
     app.key("j")
     assert app.view.selected == 2
+
+
+@pytest.mark.parametrize(
+    ("task_id", "keys", "label", "typed"),
+    [
+        (4, ("w",), "waiting #4:", ("j",)),
+        (1, ("a",), "project:", ()),
+        (1, ("a", "enter"), "title in Acme:", ("N", "e", "w")),
+    ],
+)
+def test_text_prompt_labels_end_with_a_space_before_the_typed_text(
+    task_id: int, keys: tuple[str, ...], label: str, typed: tuple[str, ...]
+) -> None:
+    app = start(FakeTasks(), task_id, *keys, *typed)
+    assert app.view.prompt is not None
+    assert app.view.prompt.endswith(" ")
+    last_row = screen.frame(app.view, app.tasks, 120, 20, NOW)[-1]
+    assert f"{label} {app.view.prompt_text}" in last_row
