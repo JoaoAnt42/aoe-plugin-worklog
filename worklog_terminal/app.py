@@ -94,7 +94,6 @@ class App:
         self._commands: dict[str, Callable[[], None]] = {
             "enter": self._open,
             "esc": self._close,
-            "n": self._toggle_needs_you,
             "r": self.reload,
             "d": self._ask_done,
             "w": self._ask_waiting,
@@ -173,29 +172,46 @@ class App:
         self._set(status=message)
 
     def _accept(self, tasks: list[Task]) -> None:
-        ids = self._ids()
-        position = ids.index(self.view.selected) if self.view.selected in ids else 0
+        project_at = self._index(self._projects(), self.view.project)
+        task_at = self._index(self._ids(), self.view.selected)
         self._tasks = tasks
         if self.view.status == self._read_error:
             self._set(status="")
         self._read_error = ""
+        self._settle(project_at, task_at)
+
+    @staticmethod
+    def _index(items: list[str] | list[int], item: str | int | None) -> int:
+        return items.index(item) if item in items else 0  # type: ignore[arg-type]
+
+    def _grouped(self) -> dict[str, dict[str, list[Task]]]:
+        return model.grouped(self._tasks, self._now())
+
+    def _projects(self) -> list[str]:
+        return list(self._grouped())
+
+    def _ids(self) -> list[int]:
+        buckets = self._grouped().get(self.view.project or "", {})
+        return [task.id for name in model.BUCKETS for task in buckets.get(name, [])]
+
+    def _settle(self, project_at: int, task_at: int) -> None:
+        projects = self._projects()
+        if self.view.project not in projects:
+            found = projects[min(project_at, len(projects) - 1)] if projects else None
+            self._set(project=found, project_open=False, detail=False, selected=None)
+            return
+        if not self.view.project_open:
+            return
+        ids = self._ids()
+        if self.view.selected not in ids:
+            self._set(selected=ids[min(task_at, len(ids) - 1)], detail=False)
         task = self._selected_task()
         if self.view.detail and task is not None:
             self._set(detail_index=self._clamped_index(task, self.view.detail_index))
-            return
-        self._set(detail=False)
-        self._reselect(position)
-
-    def _ids(self) -> list[int]:
-        return [task.id for task in model.ordered(self.view, self._tasks, self._now())]
-
-    def _reselect(self, position: int = 0) -> None:
-        ids = self._ids()
-        if self.view.selected in ids:
-            return
-        self._set(selected=ids[min(position, len(ids) - 1)] if ids else None)
 
     def _selected_task(self) -> Task | None:
+        if not self.view.project_open:
+            return None
         return next((task for task in self._tasks if task.id == self.view.selected), None)
 
     @staticmethod
@@ -206,24 +222,28 @@ class App:
     def _move(self, delta: int) -> None:
         if self.view.detail:
             self._set(detail_index=self._clamped_index(self._selected_task(), self.view.detail_index + delta))
-            return
-        ids = self._ids()
-        if ids:
-            at = ids.index(self.view.selected) if self.view.selected in ids else -1
+        elif self.view.project_open:
+            ids = self._ids()
+            at = self._index(ids, self.view.selected)
             self._set(selected=ids[min(max(at + delta, 0), len(ids) - 1)])
+        else:
+            projects = self._projects()
+            if projects:
+                at = self._index(projects, self.view.project)
+                self._set(project=projects[min(max(at + delta, 0), len(projects) - 1)])
 
     def _open(self) -> None:
-        if self._selected_task() is not None:
-            self._set(detail=True, detail_index=0)
+        if self.view.project_open:
+            if self._selected_task() is not None:
+                self._set(detail=True, detail_index=0)
+        elif self.view.project is not None:
+            self._set(project_open=True, selected=self._ids()[0], detail=False)
 
     def _close(self) -> None:
-        self._set(detail=False)
-        self._reselect()
-
-    def _toggle_needs_you(self) -> None:
-        if not self.view.detail:
-            self._set(needs_you_only=not self.view.needs_you_only)
-            self._reselect()
+        if self.view.detail:
+            self._set(detail=False)
+        elif self.view.project_open:
+            self._set(project_open=False)
 
     def _close_prompt(self) -> None:
         self._handler = None
@@ -256,7 +276,10 @@ class App:
 
     def _gated(self, key: str) -> Task | None:
         task = self._selected_task()
-        refusal = _refusal(key, task.status) if task else None
+        if task is None:
+            self._set(status="select a task first")
+            return None
+        refusal = _refusal(key, task.status)
         if refusal:
             self._set(status=refusal)
             return None

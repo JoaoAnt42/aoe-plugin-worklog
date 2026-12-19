@@ -1,6 +1,6 @@
 # aoe-plugin-worklog
 
-An [Agent of Empires](https://github.com/agent-of-empires/agent-of-empires) plugin that shows the tasks worklog as an aoe session. It lists the tasks from the `tasks` CLI, grouped by project and then by status, and acts on them with keys. It's a terminal program, so it works in the aoe TUI, the web dashboard and on a phone.
+An [Agent of Empires](https://github.com/agent-of-empires/agent-of-empires) plugin that shows the tasks worklog as an aoe session. It shows the tasks from the `tasks` CLI as a table of projects, lets you open a project to see its tasks, and acts on them with keys. It's a terminal program, so it works in the aoe TUI, the web dashboard and on a phone.
 
 ## Requirements
 
@@ -20,7 +20,7 @@ To try a local clone, run `aoe plugin install --dev <path to the clone>` instead
 
 ## Needs you
 
-The first line of the screen reads `N needs you`, or `nothing needs you`. The session row in aoe reads `waiting` while N is 1 or more, and `idle` otherwise.
+The first line of every screen reads `N needs you`, or `nothing needs you`. The session row in aoe reads `waiting` while N is 1 or more, and `idle` otherwise.
 
 A task counts once if any of these is true:
 
@@ -32,12 +32,23 @@ Blockers don't count, because they wait on someone else.
 
 ## Keys
 
+The screen has three levels.
+
+- **Overview.** One row per project, with how many tasks sit in each of `me`, `blocked`, `review`, `running` and `later`. `Enter` opens the selected project. `Esc` does nothing.
+- **Project.** The project's tasks under those same headings, each with its blockers, `waiting` and follow-ups written below the title. `Enter` opens the selected task. `Esc` goes back to the overview with the project still selected.
+- **Task detail.** The full task, where `f` and `u` act on the selected follow-up or blocker. `Enter` starts again on the first one. `Esc` goes back to the project with the task still selected.
+
+A task counts under the first bucket that fits: `me` when it needs you, then `blocked`, `review` (status `pending`), `running` (status `ongoing`) and `later`.
+
+The refresh keeps the level, the project and the task. If the selected task leaves the project, the task now in its place is selected. If the project has no tasks left, the overview opens.
+
+`d`, `w` and `c` need a selected task, so in the overview they say `select a task first`. `a` works on every level.
+
 | Key | Action |
 |---|---|
-| `j` / `k`, down / up | Move the selection over tasks (in the detail view, over blockers and follow-ups) |
-| `Enter` | Open the selected task's detail |
-| `Esc` | Back to the list, or cancel a prompt |
-| `n` | Show only the tasks that need you, or show all |
+| `j` / `k`, down / up | Move the selection over projects, over the open project's tasks, or over a task's blockers and follow-ups |
+| `Enter` | Open the selected project, or the selected task's detail |
+| `Esc` | Go up one level, or cancel a prompt |
 | `r` | Re-read the list now (it also re-reads every 5 seconds) |
 | `d` | Mark a `todo` task done, after `y` |
 | `f` | Mark the selected follow-up done, after `y` |
