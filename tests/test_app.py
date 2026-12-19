@@ -1156,7 +1156,7 @@ def test_two_children_that_fail_before_one_refresh_are_both_reported() -> None:
     fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
     aoe.sessions = [session("s1"), session("z1", profile="zeta")]
     app = ask(fake, aoe, spawn, 1)
-    press(app, *["j"] * 4)
+    press(app, "esc", "j", "enter")
     assert app.view.selected == 5
     ask_again(app)
     for child, error in zip(spawn.children, ["boom", "bang"], strict=True):
