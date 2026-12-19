@@ -302,3 +302,19 @@ def test_no_frame_row_carries_a_control_sequence_or_control_character() -> None:
             assert "]0;" not in joined
             for char in joined.replace("\n", ""):
                 assert unicodedata.category(char)[0] != "C", repr(char)
+
+
+def test_a_long_link_wraps_across_rows_so_the_whole_url_stays_on_screen() -> None:
+    url = "https://example.com/" + "".join(str(n % 10) for n in range(180))
+    task = make_task(7, links=(model.Link(url=url, label=None),), blockers=(model.Blocker(1, "Ana", "x", None),))
+    rows = render([task], model.ViewState(selected=7, detail=True), cols=60)
+    assert all(text.cells(row) == 60 for row in rows)
+    assert "link: " + url in "".join(row.rstrip() for row in rows)
+    assert not any("…" in row for row in rows)
+
+
+def test_wrap_cuts_by_cells_and_never_loops_on_a_char_wider_than_the_width() -> None:
+    assert text.wrap("abcdefg", 3) == ["abc", "def", "g"]
+    assert text.wrap("漢字🎉", 4) == ["漢字", "🎉"]
+    assert "".join(text.wrap("漢字", 1)) == "漢字"
+    assert text.wrap("", 5) == [""]

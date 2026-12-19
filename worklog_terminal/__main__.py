@@ -73,7 +73,7 @@ def _loop(app: App, wake: int) -> None:
                 return
             app.key(name)
         if time.monotonic() >= refresh_at:
-            app.reload()
+            app.refresh()
             refresh_at = time.monotonic() + REFRESH_SECONDS
 
 

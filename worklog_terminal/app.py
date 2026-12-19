@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import json
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from worklog_terminal import model, screen
+from worklog_terminal import model
 from worklog_terminal.model import ParseError, Project, Task, ViewState
 
 if TYPE_CHECKING:
@@ -28,6 +27,10 @@ def _label(project: Project) -> str:
 
 def _entries(task: Task) -> list[tuple[str, int]]:
     return [("blocker", b.id) for b in task.blockers] + [("followup", f.id) for f in task.followups]
+
+
+def _deletes(task: Task) -> bool:
+    return task.status == "followup" and len(task.followups) == 1
 
 
 def _unreadable(reason: object) -> str:
@@ -69,19 +72,24 @@ class App:
     def reload(self) -> None:
         self._load()
 
+    def refresh(self) -> None:
+        if self.view.prompt is None:
+            self.reload()
+
     def _set(self, **changes: object) -> None:
         self.view = replace(self.view, **changes)  # type: ignore[arg-type]
 
     def _load(self) -> bool:
         outcome = self._run(LIST)
-        parsed = model.parse_tasks(outcome.stdout) if outcome.ok else None
         if not outcome.ok:
             self._fail_read(outcome.error)
-        elif isinstance(parsed, ParseError):
+            return False
+        parsed = model.parse_tasks(outcome.stdout)
+        if isinstance(parsed, ParseError):
             self._fail_read(_unreadable(parsed))
-        elif parsed is not None:
-            self._accept(parsed)
-        return outcome.ok and parsed is not None and not isinstance(parsed, ParseError)
+            return False
+        self._accept(parsed)
+        return True
 
     def _fail_read(self, message: str) -> None:
         self._read_error = message
@@ -96,14 +104,13 @@ class App:
         self._read_error = ""
         task = self._selected_task()
         if self.view.detail and task is not None:
-            last = max(len(_entries(task)) - 1, 0)
-            self._set(detail_index=min(self.view.detail_index, last))
+            self._set(detail_index=self._clamped_index(self.view.detail_index))
             return
         self._set(detail=False)
         self._reselect(position)
 
     def _ids(self) -> list[int]:
-        return [task.id for task in screen.ordered(self.view, self._tasks, self._now())]
+        return [task.id for task in model.ordered(self.view, self._tasks, self._now())]
 
     def _reselect(self, position: int = 0) -> None:
         ids = self._ids()
@@ -114,11 +121,14 @@ class App:
     def _selected_task(self) -> Task | None:
         return next((task for task in self._tasks if task.id == self.view.selected), None)
 
+    def _clamped_index(self, index: int) -> int:
+        task = self._selected_task()
+        last = max(len(_entries(task)) - 1, 0) if task else 0
+        return min(max(index, 0), last)
+
     def _move(self, delta: int) -> None:
         if self.view.detail:
-            task = self._selected_task()
-            last = max(len(_entries(task)) - 1, 0) if task else 0
-            self._set(detail_index=min(max(self.view.detail_index + delta, 0), last))
+            self._set(detail_index=self._clamped_index(self.view.detail_index + delta))
             return
         ids = self._ids()
         if ids:
@@ -131,6 +141,7 @@ class App:
 
     def _close(self) -> None:
         self._set(detail=False)
+        self._reselect()
 
     def _toggle_needs_you(self) -> None:
         if not self.view.detail:
@@ -174,19 +185,29 @@ class App:
             return None
         return task
 
-    def _recheck(self, key: str, task_id: int) -> bool:
-        outcome = self._run(["show", str(task_id), "--json"])
+    def _reread(self, task: Task) -> Task | None:
+        outcome = self._run(["show", str(task.id), "--json"])
         if not outcome.ok:
             self._set(status=outcome.error)
+            return None
+        current = model.parse_task(outcome.stdout)
+        if isinstance(current, ParseError):
+            self._set(status=_unreadable(current))
+            return None
+        if (current.project, current.title) != (task.project, task.title):
+            self._changed(task.id)
+            return None
+        return current
+
+    def _changed(self, task_id: int) -> None:
+        self._load()
+        self._set(status=f"#{task_id} changed, look again")
+
+    def _recheck(self, key: str, task: Task) -> bool:
+        current = self._reread(task)
+        if current is None:
             return False
-        try:
-            parsed = model.parse_tasks(json.dumps([json.loads(outcome.stdout)]))
-        except json.JSONDecodeError as error:
-            parsed = ParseError(f"not json: {error}")
-        if isinstance(parsed, ParseError) or not parsed:
-            self._set(status=_unreadable(parsed if isinstance(parsed, ParseError) else "empty reply"))
-            return False
-        refusal = _refusal(key, parsed[0].status)
+        refusal = _refusal(key, current.status)
         if refusal:
             self._set(status=refusal)
         return refusal is None
@@ -209,22 +230,20 @@ class App:
     def _ask_done(self) -> None:
         task = self._gated("d")
         if task is not None:
-            self._confirm(f"done #{task.id}? y/n", lambda: self._done(task.id))
+            self._confirm(f"done #{task.id}? y/n", lambda: self._done(task))
 
-    def _done(self, task_id: int) -> None:
-        if self._recheck("d", task_id) and self._write(["done", str(task_id)]):
-            self._finish(task_id)
+    def _done(self, task: Task) -> None:
+        if self._recheck("d", task) and self._write(["done", str(task.id)]):
+            self._finish(task.id)
 
     def _ask_waiting(self) -> None:
         task = self._gated("w")
         if task is not None:
-            self._text_prompt(
-                f"waiting #{task.id}: ", task.waiting or "", lambda text: self._set_waiting(task.id, text)
-            )
+            self._text_prompt(f"waiting #{task.id}: ", task.waiting or "", lambda text: self._set_waiting(task, text))
 
-    def _set_waiting(self, task_id: int, text: str) -> None:
-        if self._recheck("w", task_id) and self._write(["set", str(task_id), f"--waiting={text}"]):
-            self._finish(task_id)
+    def _set_waiting(self, task: Task, text: str) -> None:
+        if self._recheck("w", task) and self._write(["set", str(task.id), f"--waiting={text}"]):
+            self._finish(task.id)
 
     def _picked(self, kind: str) -> tuple[Task, int] | None:
         task = self._selected_task()
@@ -240,22 +259,39 @@ class App:
 
     def _ask_follow_done(self) -> None:
         picked = self._picked("followup")
-        if picked is None:
+        if picked is not None:
+            task, followup_id = picked
+            self._confirm_follow_done(task, followup_id, deletes=_deletes(task))
+
+    def _confirm_follow_done(self, task: Task, followup_id: int, *, deletes: bool) -> None:
+        label = f"follow-done #{followup_id}? y/n" + (" (deletes the task)" if deletes else "")
+        self._confirm(label, lambda: self._follow_done(task, followup_id, deletes=deletes))
+
+    def _follow_done(self, task: Task, followup_id: int, *, deletes: bool) -> None:
+        current = self._reread(task)
+        if current is None:
             return
-        task, followup_id = picked
-        last = task.status == "followup" and len(task.followups) == 1
-        label = f"follow-done #{followup_id}? y/n" + (" (deletes the task)" if last else "")
-        self._confirm(label, lambda: self._remove(["follow-done", str(followup_id)], task.id))
+        if followup_id not in (f.id for f in current.followups):
+            self._changed(task.id)
+        elif _deletes(current) != deletes:
+            self._confirm_follow_done(current, followup_id, deletes=_deletes(current))
+        elif self._write(["follow-done", str(followup_id)]):
+            self._finish(task.id)
 
     def _ask_unblock(self) -> None:
         picked = self._picked("blocker")
         if picked is not None:
             task, blocker_id = picked
-            self._confirm(f"unblock #{blocker_id}? y/n", lambda: self._remove(["unblock", str(blocker_id)], task.id))
+            self._confirm(f"unblock #{blocker_id}? y/n", lambda: self._unblock(task, blocker_id))
 
-    def _remove(self, argv: list[str], task_id: int) -> None:
-        if self._write(argv):
-            self._finish(task_id)
+    def _unblock(self, task: Task, blocker_id: int) -> None:
+        current = self._reread(task)
+        if current is None:
+            return
+        if blocker_id not in (b.id for b in current.blockers):
+            self._changed(task.id)
+        elif self._write(["unblock", str(blocker_id)]):
+            self._finish(task.id)
 
     def _ask_project(self) -> None:
         outcome = self._run(["projects", "--json"])
@@ -287,11 +323,14 @@ class App:
         title = text.strip()
         if not title:
             self._set(status="title is empty")
-        elif any(t.project == project.project and t.title == title for t in self._tasks):
+            return
+        if not self._load():
+            return
+        if any(t.project == project.project and t.title == title for t in self._tasks):
             self._set(status=f"{title} already exists in {project.project}")
-        else:
-            argv = ["add", f"--project={project.project}"]
-            if project.subproject:
-                argv.append(f"--subproject={project.subproject}")
-            if self._write([*argv, "--status=todo", f"--title={title}"]) and self._load():
-                self._set(status=f"added {title}")
+            return
+        argv = ["add", f"--project={project.project}"]
+        if project.subproject:
+            argv.append(f"--subproject={project.subproject}")
+        if self._write([*argv, "--status=todo", f"--title={title}"]) and self._load():
+            self._set(status=f"added {title}")

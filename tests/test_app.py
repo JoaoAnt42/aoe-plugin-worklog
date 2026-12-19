@@ -496,3 +496,153 @@ def test_text_prompt_labels_end_with_a_space_before_the_typed_text(
     assert app.view.prompt.endswith(" ")
     last_row = screen.frame(app.view, app.tasks, 120, 20, NOW)[-1]
     assert f"{label} {app.view.prompt_text}" in last_row
+
+
+def move_child(fake: FakeTasks, field: str, child_id: int, to_task: int) -> None:
+    for found in fake.tasks.values():
+        for child in [c for c in found[field] if c["id"] == child_id]:
+            found[field].remove(child)
+            fake.tasks[to_task][field].append(child)
+
+
+@pytest.mark.parametrize(
+    ("command", "field", "child_id", "keys"),
+    [
+        ("follow-done", "followups", 22, ("enter", "j", "f", "y")),
+        ("unblock", "blockers", 21, ("enter", "u", "y")),
+    ],
+)
+def test_f_and_u_write_nothing_when_the_entry_moved_to_another_task(
+    command: str, field: str, child_id: int, keys: tuple[str, ...]
+) -> None:
+    fake = FakeTasks()
+    app = start(fake, 2, *keys[:-1])
+    move_child(fake, field, child_id, 3)
+    app.key(keys[-1])
+    assert [call for call in fake.writes if call[0] == command] == []
+    assert fake.calls[-2:] == [["show", "2", "--json"], LIST]
+    assert app.view.status == "#2 changed, look again"
+    assert app.view.prompt is None
+
+
+@pytest.mark.parametrize("keys", [("enter", "j", "f"), ("enter", "u")])
+def test_f_and_u_write_nothing_when_the_task_was_retitled(keys: tuple[str, ...]) -> None:
+    fake = FakeTasks()
+    app = start(fake, 2, *keys)
+    fake.tasks[2]["title"] = "renamed"
+    app.key("y")
+    assert fake.writes == []
+    assert app.view.status == "#2 changed, look again"
+
+
+def test_f_asks_again_with_the_deletes_wording_when_the_followup_became_the_last_of_a_followup_task() -> None:
+    fake = FakeTasks()
+    app = start(fake, 2, "enter", "j", "f")
+    assert "delete" not in (app.view.prompt or "").lower()
+    fake.tasks[2]["status"] = "followup"
+    fake.tasks[2]["blockers"] = []
+    app.key("y")
+    assert fake.writes == []
+    assert "delete" in (app.view.prompt or "").lower()
+    app.key("y")
+    assert fake.writes == [["follow-done", "22"]]
+    assert app.view.status == "#2 removed"
+
+
+def test_f_asks_again_without_the_deletes_wording_when_the_task_gained_another_followup() -> None:
+    fake = FakeTasks()
+    app = start(fake, 4, "enter", "f")
+    assert "delete" in (app.view.prompt or "").lower()
+    fake.tasks[4]["followups"].append(followup(42))
+    app.key("y")
+    assert fake.writes == []
+    assert app.view.prompt is not None
+    assert "delete" not in app.view.prompt.lower()
+    app.key("y")
+    assert fake.writes == [["follow-done", "41"]]
+    assert app.view.status == "#4 is now followup"
+
+
+def test_refresh_makes_no_tasks_call_while_a_prompt_is_open() -> None:
+    fake = FakeTasks()
+    app = start(fake, 1, "w", "x")
+    app.refresh()
+    assert fake.calls == [LIST]
+    assert app.view.prompt_text == "x"
+
+
+def test_refresh_reads_the_list_when_no_prompt_is_open() -> None:
+    fake = FakeTasks()
+    app = open_app(fake)
+    app.refresh()
+    assert fake.calls == [LIST, LIST]
+
+
+def test_done_writes_nothing_when_the_reread_task_has_another_title() -> None:
+    fake = FakeTasks()
+    app = start(fake, 1, "d")
+    fake.tasks[1]["title"] = "someone else's task"
+    app.key("y")
+    assert fake.writes == []
+    assert app.view.status == "#1 changed, look again"
+
+
+def test_waiting_writes_nothing_when_the_reread_task_is_in_another_project() -> None:
+    fake = FakeTasks()
+    app = start(fake, 1, "w", "x")
+    fake.tasks[1]["project"] = "Zeta"
+    app.key("enter")
+    assert fake.writes == []
+    assert app.view.status == "#1 changed, look again"
+
+
+def test_a_refuses_a_title_added_by_someone_else_since_the_last_read() -> None:
+    fake = FakeTasks()
+    app = start(fake, 1, "a", "enter", *"Fresh")
+    fake.tasks[100] = make_task(100, "Acme", "todo", title="Fresh")
+    app.key("enter")
+    assert fake.writes == []
+    assert app.view.status == "Fresh already exists in Acme"
+
+
+def test_a_refuses_when_the_list_cannot_be_read_before_the_duplicate_check() -> None:
+    fake = FakeTasks()
+    app = start(fake, 1, "a", "enter", *"Fresh")
+    fake.failing["list"] = "tasks: database is locked"
+    app.key("enter")
+    assert fake.writes == []
+    assert app.view.status == "tasks: database is locked"
+
+
+def test_closing_a_detail_whose_task_left_the_needs_you_filter_selects_a_visible_row() -> None:
+    fake = FakeTasks()
+    app = start(fake, 1, "n", "enter")
+    assert app.view.selected == 1
+    fake.tasks[1]["status"] = "ongoing"
+    app.key("r")
+    assert app.view.detail is True
+    app.key("esc")
+    assert app.view.detail is False
+    assert app.view.selected == 4
+
+
+def test_a_good_reload_after_a_failed_one_shows_the_new_tasks_and_clears_the_error() -> None:
+    fake = FakeTasks()
+    app = open_app(fake)
+    fake.failing["list"] = "tasks: database is locked"
+    app.key("r")
+    assert app.view.status == "tasks: database is locked"
+    del fake.failing["list"]
+    fake.tasks[100] = make_task(100, "Acme", "todo")
+    app.key("r")
+    assert app.view.status == ""
+    assert 100 in [t.id for t in app.tasks]
+
+
+def test_a_reload_with_fewer_entries_clamps_detail_index_to_the_new_last() -> None:
+    fake = FakeTasks()
+    app = start(fake, 6, "enter", "j")
+    assert app.view.detail_index == 1
+    fake.tasks[6]["followups"] = [followup(61)]
+    app.key("r")
+    assert app.view.detail_index == 0

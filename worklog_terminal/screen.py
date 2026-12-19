@@ -3,14 +3,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from worklog_terminal import model
-from worklog_terminal.text import cells, clean, fit, pad, tail
+from worklog_terminal.text import cells, clean, fit, pad, tail, wrap
 
 if TYPE_CHECKING:
     from datetime import datetime
 
     from worklog_terminal.model import Task, ViewState
 
-STATUS_ORDER = ("todo", "ongoing", "pending", "followup")
 SELECTED = ">"
 UNSELECTED = " "
 
@@ -19,15 +18,6 @@ def _needs_you_line(count: int) -> str:
     if count == 0:
         return "nothing needs you"
     return f"{count} needs you" if count == 1 else f"{count} need you"
-
-
-def _status_rank(status: str) -> tuple[int, str]:
-    return (STATUS_ORDER.index(status), "") if status in STATUS_ORDER else (len(STATUS_ORDER), status)
-
-
-def _project_label(task: Task) -> str:
-    project = clean(task.project)
-    return f"{project}/{clean(task.subproject)}" if task.subproject else project
 
 
 def _markers(task: Task, now: datetime) -> str:
@@ -45,13 +35,8 @@ def _task_row(task: Task, arrow: str, now: datetime) -> str:
     return f"{arrow}   #{task.id} {_markers(task, now)}{clean(task.title)}"
 
 
-def ordered(view: ViewState, tasks: list[Task], now: datetime) -> list[Task]:
-    shown = [task for task in tasks if model.needs_you(task, now)] if view.needs_you_only else tasks
-    return sorted(shown, key=lambda t: (_project_label(t).casefold(), _status_rank(t.status), t.id))
-
-
 def _list_lines(view: ViewState, tasks: list[Task], now: datetime) -> tuple[list[str], int | None]:
-    shown = ordered(view, tasks, now)
+    shown = model.ordered(view, tasks, now)
     if not shown:
         return ["no tasks"], None
     lines: list[str] = []
@@ -59,7 +44,7 @@ def _list_lines(view: ViewState, tasks: list[Task], now: datetime) -> tuple[list
     last_project: str | None = None
     last_status: str | None = None
     for task in shown:
-        label = _project_label(task)
+        label = model.project_label(task)
         if label != last_project:
             lines.append(label)
             last_project, last_status = label, None
@@ -76,15 +61,15 @@ def _entry(index: int, chosen: int, text: str) -> str:
     return f"{SELECTED if index == chosen else UNSELECTED}   {text}"
 
 
-def _detail_lines(view: ViewState, task: Task, now: datetime) -> tuple[list[str], int | None]:
-    lines = [f"#{task.id} {clean(task.title)}", f"{_project_label(task)}  {clean(task.status)}"]
+def _detail_lines(view: ViewState, task: Task, cols: int, now: datetime) -> tuple[list[str], int | None]:
+    lines = [f"#{task.id} {clean(task.title)}", f"{model.project_label(task)}  {clean(task.status)}"]
     if task.waiting:
         lines.append(f"waiting: {clean(task.waiting)}")
     if task.plan:
         lines.append(f"plan: {clean(task.plan)}")
     for link in task.links:
         label = f"  {clean(link.label)}" if link.label else ""
-        lines.append(f"link: {clean(link.url)}{label}")
+        lines.extend(wrap(f"link: {clean(link.url)}{label}", cols))
     entries = [f"{b.id}  {clean(b.who)}: {clean(b.what)}  since {clean(b.since) or '?'}" for b in task.blockers]
     entries += [
         f"{f.id}  {clean(f.when)}  {clean(f.what)}" + ("  [due]" if model.is_due(f, now) else "")
@@ -118,7 +103,7 @@ def frame(view: ViewState, tasks: list[Task], cols: int, rows: int, now: datetim
     if view.needs_you_only and not view.detail:
         needs += "  (only these)"
     task = next((t for t in tasks if t.id == view.selected), None) if view.detail else None
-    lines, focus = _detail_lines(view, task, now) if task else _list_lines(view, tasks, now)
+    lines, focus = _detail_lines(view, task, cols, now) if task else _list_lines(view, tasks, now)
     body = _window(lines, focus, rows - 2)
     out = [needs, *body, *[""] * (rows - 2 - len(body)), _last_row(view, cols)]
     return [pad(row, cols) for row in out[:rows]]

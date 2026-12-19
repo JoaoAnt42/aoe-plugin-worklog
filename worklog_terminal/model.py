@@ -5,6 +5,10 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from worklog_terminal.text import clean
+
+STATUS_ORDER = ("todo", "ongoing", "pending", "followup")
+
 
 class ParseError:
     def __init__(self, reason: str) -> None:
@@ -117,14 +121,31 @@ def _task(item: dict[str, object]) -> Task:
     )
 
 
+def _checked_task(item: object) -> Task | ParseError:
+    try:
+        return _task(_as_object(item))
+    except _InvalidError as error:
+        return ParseError(str(error))
+
+
+def parse_task(raw: str) -> Task | ParseError:
+    try:
+        return _checked_task(json.loads(raw))
+    except json.JSONDecodeError as error:
+        return ParseError(f"not json: {error}")
+
+
 def parse_tasks(raw: str) -> list[Task] | ParseError:
     items = _load_list(raw)
     if isinstance(items, ParseError):
         return items
-    try:
-        return [_task(_as_object(item)) for item in items]
-    except _InvalidError as error:
-        return ParseError(str(error))
+    tasks: list[Task] = []
+    for item in items:
+        task = _checked_task(item)
+        if isinstance(task, ParseError):
+            return task
+        tasks.append(task)
+    return tasks
 
 
 def _as_object(item: object) -> dict[str, object]:
@@ -177,3 +198,17 @@ class ViewState:
     prompt_text: str = ""
     status: str = ""
     needs_you_only: bool = False
+
+
+def project_label(task: Task) -> str:
+    project = clean(task.project)
+    return f"{project}/{clean(task.subproject)}" if task.subproject else project
+
+
+def _status_rank(status: str) -> tuple[int, str]:
+    return (STATUS_ORDER.index(status), "") if status in STATUS_ORDER else (len(STATUS_ORDER), status)
+
+
+def ordered(view: ViewState, tasks: list[Task], now: datetime) -> list[Task]:
+    shown = [task for task in tasks if needs_you(task, now)] if view.needs_you_only else tasks
+    return sorted(shown, key=lambda t: (project_label(t).casefold(), _status_rank(t.status), t.id))

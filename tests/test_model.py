@@ -334,3 +334,14 @@ def test_the_real_tasks_cli_output_parses_cleanly(tmp_path: Path) -> None:
     projects = model.parse_projects(tasks_cmd(env, "projects", "--json"))
     assert isinstance(projects, list)
     assert [(p.project, p.subproject) for p in projects] == [("Acme", "web"), ("Acme", "")]
+
+
+def test_parse_task_reads_one_task_object() -> None:
+    parsed = model.parse_task(json.dumps(task_json(id=9)))
+    assert isinstance(parsed, model.Task)
+    assert parsed.id == 9
+
+
+@pytest.mark.parametrize("raw", ["{not json", "[]", json.dumps({"id": "7"})])
+def test_parse_task_returns_a_parse_error_for_anything_else(raw: str) -> None:
+    assert isinstance(model.parse_task(raw), model.ParseError)

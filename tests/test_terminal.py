@@ -80,6 +80,18 @@ class Program:
             time.sleep(0.05)
         return time.monotonic() - start
 
+    def until_frame(self, rows: int, cols: int, seconds: float = WAIT_SECONDS) -> list[str]:
+        out = b""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if select.select([self.fd], [], [], 0.2)[0]:
+                out += os.read(self.fd, 65536)
+            if b"\x1b[H" in out:
+                frame = SGR.sub("", out.decode(errors="replace").rsplit("\x1b[H", 1)[1]).split("\r\n")
+                if len(frame) == rows and all(len(row) == cols for row in frame):
+                    return frame
+        pytest.fail(f"never saw a {rows}x{cols} frame; got {out!r}")
+
     def drain_after(self, send: Callable[[], None]) -> bytes:
         send()
         return self.until(LEAVE_ALT_SCREEN, SHOW_CURSOR)
@@ -210,9 +222,26 @@ def test_keys_typed_while_a_tasks_call_runs_are_discarded(tmp_path: Path) -> Non
         before = program.list_calls()
         (tmp_path / SLOW_MARKER).touch()
         os.write(program.fd, b"r")
-        time.sleep(0.2)
-        os.write(program.fd, b"a")
         program.until_calls(before + 1, seconds=4)
+        os.write(program.fd, b"a")
         time.sleep(RELOAD_SECONDS + 1)
         calls = program.log.read_text().splitlines()
     assert not any(call.startswith("projects") for call in calls)
+
+
+def test_the_frame_is_redrawn_at_the_new_size_after_a_resize(tmp_path: Path) -> None:
+    with running(tmp_path, CONFIG_FOLDERS[0], ONE_NEEDS_YOU) as program:
+        program.until(TODO_TITLE.encode())
+        termios.tcsetwinsize(program.fd, (30, 100))
+        os.kill(program.pid, signal.SIGWINCH)
+        frame = program.until_frame(30, 100)
+    assert frame[0].startswith("1 needs you")
+
+
+def test_a_lone_esc_closes_the_detail_without_waiting_for_another_key(tmp_path: Path) -> None:
+    with running(tmp_path, CONFIG_FOLDERS[0], ONE_NEEDS_YOU) as program:
+        program.until(TODO_TITLE.encode())
+        os.write(program.fd, b"\r")
+        program.until(b"Acme  todo")
+        os.write(program.fd, b"\x1b")
+        program.until(b">   #1", seconds=1.5)

@@ -49,6 +49,17 @@ def fit(text: str, width: int) -> str:
     return text[: head(text, max(0, width - 1))] + "…" * (width > 0)
 
 
+def wrap(text: str, width: int) -> list[str]:
+    if width <= 0:
+        return [text]
+    rows = []
+    while cells(text) > width:
+        cut = max(head(text, width), 1)
+        rows.append(text[:cut])
+        text = text[cut:]
+    return [*rows, text]
+
+
 def pad(text: str, width: int) -> str:
     fitted = fit(text, width)
     return fitted + " " * (width - cells(fitted))
