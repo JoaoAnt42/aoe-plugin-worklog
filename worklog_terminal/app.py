@@ -1,20 +1,22 @@
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from worklog_terminal import model
-from worklog_terminal.model import ParseError, Project, Task, ViewState
+from worklog_terminal.model import ParseError, Project, Session, Task, ViewState
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from datetime import datetime
 
-    from worklog_terminal.tasks_cli import Outcome
+    from worklog_terminal.tasks_cli import Child, Outcome
 
 LIST = ["list", "--json"]
 GATES = {"d": ("todo",), "w": ("todo", "followup")}
 MOVES = {"j": 1, "down": 1, "k": -1, "up": -1}
+DEFAULT_QUESTION = "Where does this stand?"
 
 
 def _refusal(key: str, status: str) -> str | None:
@@ -33,15 +35,59 @@ def _deletes(task: Task) -> bool:
     return task.status == "followup" and len(task.followups) == 1
 
 
+def _add_argv(profile: str, message: str) -> list[str]:
+    intro = (
+        f"This is Joao's conversation about the tasks in his worklog, aoe profile {profile}. "
+        "Ask him before you change the worklog."
+    )
+    return [
+        "aoe",
+        "add",
+        str(Path.home()),
+        "-p",
+        profile,
+        "--tool",
+        "claude",
+        "--title",
+        f"tasks-{profile}",
+        "--trust-hooks",
+        "--launch",
+        "--prompt",
+        f"{intro} {message}",
+    ]
+
+
 def _unreadable(reason: object) -> str:
     return f"worklog unreadable: {reason}"
 
 
+def _failed(verb: str, profile: str, reason: str) -> str:
+    return f"{verb} tasks-{profile} failed: {reason}"
+
+
+@dataclass(frozen=True)
+class _Spawned:
+    profile: str
+    verb: str
+    child: Child
+
+
 class App:
-    def __init__(self, run: Callable[[list[str]], Outcome], now: Callable[[], datetime]) -> None:
+    def __init__(
+        self,
+        run: Callable[[list[str]], Outcome],
+        now: Callable[[], datetime],
+        run_aoe: Callable[[list[str]], Outcome],
+        spawn: Callable[[list[str]], Child],
+    ) -> None:
         self.view = ViewState()
         self._run = run
         self._now = now
+        self._run_aoe = run_aoe
+        self._spawn = spawn
+        self._spawned: list[_Spawned] = []
+        self._unseen: list[str] = []
+        self._asked: dict[int, str] = {}
         self._tasks: list[Task] = []
         self._handler: Callable[[str], None] | None = None
         self._read_error = ""
@@ -55,6 +101,7 @@ class App:
             "f": self._ask_follow_done,
             "u": self._ask_unblock,
             "a": self._ask_project,
+            "c": self._ask_about,
         }
 
     @property
@@ -73,8 +120,38 @@ class App:
         self._load()
 
     def refresh(self) -> None:
+        sent = self._reap()
         if self.view.prompt is None:
             self.reload()
+            if self._read_error:
+                return
+        if not (self._unseen or sent):
+            return
+        if self.view.prompt is None:
+            self._say(sent)
+        else:
+            self._set(status=self._compose(sent))
+
+    def _reap(self) -> str:
+        sent = ""
+        for spawned in list(self._spawned):
+            code = spawned.child.poll()
+            if code is None:
+                continue
+            self._spawned.remove(spawned)
+            if code != 0:
+                reason = spawned.child.last_error() or f"exited with {code}"
+                self._unseen.append(_failed(spawned.verb, spawned.profile, reason))
+            elif spawned.verb == "sending to":
+                sent = f"sent to tasks-{spawned.profile}"
+        return sent
+
+    def _compose(self, status: str) -> str:
+        return " · ".join([*self._unseen, status] if status else self._unseen)
+
+    def _say(self, status: str) -> None:
+        self._set(status=self._compose(status))
+        self._unseen.clear()
 
     def _set(self, **changes: object) -> None:
         self.view = replace(self.view, **changes)  # type: ignore[arg-type]
@@ -334,3 +411,71 @@ class App:
             argv.append(f"--subproject={project.subproject}")
         if self._write([*argv, "--status=todo", f"--title={title}"]) and self._load():
             self._set(status=f"added {title}")
+
+    def _ask_about(self) -> None:
+        task = self._selected_task()
+        if task is None:
+            self._set(status="select a task first")
+            return
+        self._text_prompt(f"ask about #{task.id}: ", "", lambda text: self._ask(task, text))
+
+    def _ask(self, task: Task, text: str) -> None:
+        self._reap()
+        if self._still_opening(self._asked.get(task.id)):
+            return
+        profile = self._profile(task)
+        if profile is None:
+            return
+        self._asked[task.id] = profile
+        if self._still_opening(profile):
+            return
+        sessions = self._sessions(profile)
+        if sessions is None:
+            return
+        message = f"About task #{task.id} (run `tasks show {task.id}`): {text.strip() or DEFAULT_QUESTION}"
+        found = model.live_session(sessions, profile, f"tasks-{profile}")
+        if found is None:
+            self._start("opening", profile, _add_argv(profile, message))
+        else:
+            argv = ["aoe", "send", "-p", profile, found, "--", message]
+            self._start("sending to", profile, argv)
+
+    def _still_opening(self, profile: str | None) -> bool:
+        opening = any(s.profile == profile and s.verb == "opening" for s in self._spawned)
+        if opening:
+            self._say(f"tasks-{profile} is still opening")
+        return opening
+
+    def _profile(self, task: Task) -> str | None:
+        outcome = self._run(["projects", "--json"])
+        if not outcome.ok:
+            self._say(outcome.error)
+            return None
+        projects = model.parse_projects(outcome.stdout)
+        if isinstance(projects, ParseError):
+            self._say(_unreadable(projects))
+            return None
+        profile = model.profile_of(task, projects)
+        if profile is None:
+            self._say(f"no aoe profile for {task.project}")
+        return profile
+
+    def _sessions(self, profile: str) -> list[Session] | None:
+        outcome = self._run_aoe(["list", "--json", "-p", profile])
+        if not outcome.ok:
+            self._say(outcome.error)
+            return None
+        sessions = model.parse_sessions(outcome.stdout)
+        if isinstance(sessions, ParseError):
+            self._say(f"aoe unreadable: {sessions}")
+            return None
+        return sessions
+
+    def _start(self, verb: str, profile: str, argv: list[str]) -> None:
+        try:
+            child = self._spawn(argv)
+        except OSError as error:
+            self._say(_failed(verb, profile, str(error.strerror or error)))
+            return
+        self._spawned.append(_Spawned(profile, verb, child))
+        self._say(f"{verb} tasks-{profile}")

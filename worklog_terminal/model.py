@@ -61,6 +61,16 @@ class Task:
 class Project:
     project: str
     subproject: str
+    profile: str = ""
+
+
+@dataclass(frozen=True)
+class Session:
+    id: str
+    title: str
+    state: str
+    profile: str
+    created_at: str
 
 
 def _load_list(raw: str) -> list[object] | ParseError:
@@ -160,9 +170,46 @@ def parse_projects(raw: str) -> list[Project] | ParseError:
         return items
     try:
         entries = [_as_object(item) for item in items]
-        return [Project(_text(entry, "project"), _text(entry, "subproject")) for entry in entries]
+        return [
+            Project(_text(entry, "project"), _text(entry, "subproject"), _optional_text(entry, "profile") or "")
+            for entry in entries
+        ]
     except _InvalidError as error:
         return ParseError(str(error))
+
+
+def profile_of(task: Task, projects: list[Project]) -> str | None:
+    subproject = task.subproject or ""
+    rows = [p for p in projects if p.project == task.project]
+    row = next((p for p in rows if p.subproject == subproject), None)
+    row = row or next((p for p in rows if not p.subproject), None)
+    return (row.profile or None) if row else None
+
+
+def _session(item: dict[str, object]) -> Session:
+    session = Session(
+        _text(item, "id"), _text(item, "title"), _text(item, "state"), _text(item, "profile"), _text(item, "created_at")
+    )
+    try:
+        datetime.fromisoformat(session.created_at)
+    except ValueError as error:
+        raise _InvalidError("created_at is not a time") from error
+    return session
+
+
+def parse_sessions(raw: str) -> list[Session] | ParseError:
+    items = _load_list(raw)
+    if isinstance(items, ParseError):
+        return items
+    try:
+        return [_session(_as_object(item)) for item in items]
+    except _InvalidError as error:
+        return ParseError(str(error))
+
+
+def live_session(sessions: list[Session], profile: str, title: str) -> str | None:
+    found = [s for s in sessions if s.profile == profile and s.state == "live" and s.title == title]
+    return max(found, key=lambda s: datetime.fromisoformat(s.created_at)).id if found else None
 
 
 def is_due(followup: FollowUp, now: datetime) -> bool:

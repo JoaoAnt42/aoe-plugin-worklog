@@ -1,7 +1,9 @@
 import copy
+import itertools
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
@@ -51,9 +53,9 @@ TASKS = [
 ]
 
 PROJECTS = [
-    {"project": "Acme", "subproject": ""},
-    {"project": "Acme", "subproject": "web"},
-    {"project": "Zeta", "subproject": ""},
+    {"project": "Acme", "subproject": "", "profile": "acme"},
+    {"project": "Acme", "subproject": "web", "profile": "acme"},
+    {"project": "Zeta", "subproject": "", "profile": "zeta"},
 ]
 
 
@@ -126,19 +128,81 @@ class FakeTasks:
                 del self.tasks[found["id"]]
 
 
+def session(
+    session_id: str,
+    profile: str = "acme",
+    *,
+    title: str | None = None,
+    state: str = "live",
+    created_at: str = "2026-12-18T09:00:00Z",
+) -> dict:
+    return {
+        "id": session_id,
+        "title": title or f"tasks-{profile}",
+        "state": state,
+        "profile": profile,
+        "created_at": created_at,
+    }
+
+
+class FakeAoe:
+    def __init__(self) -> None:
+        self.sessions: list[dict] = []
+        self.calls: list[list[str]] = []
+        self.failing: dict[str, str] = {}
+        self.raw: dict[str, str] = {}
+
+    def __call__(self, argv: list[str]) -> Outcome:
+        self.calls.append(list(argv))
+        command = argv[0]
+        if command in self.failing:
+            return Outcome(ok=False, stdout="", error=self.failing[command])
+        if command in self.raw:
+            return Outcome(ok=True, stdout=self.raw[command], error="")
+        if command == "list":
+            return Outcome(ok=True, stdout=json.dumps(self.sessions), error="")
+        return Outcome(ok=True, stdout="", error="")
+
+
+class FakeChild:
+    def __init__(self) -> None:
+        self.code: int | None = None
+        self.error = ""
+
+    def poll(self) -> int | None:
+        return self.code
+
+    def last_error(self) -> str:
+        return self.error
+
+
+class FakeSpawn:
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+        self.children: list[FakeChild] = []
+        self.raises: OSError | None = None
+
+    def __call__(self, argv: list[str]) -> FakeChild:
+        self.calls.append(list(argv))
+        if self.raises is not None:
+            raise self.raises
+        self.children.append(FakeChild())
+        return self.children[-1]
+
+
 def press(app: App, *keys: str) -> None:
     for key in keys:
         app.key(key)
 
 
-def open_app(fake: FakeTasks) -> App:
-    app = App(run=fake, now=lambda: NOW)
+def open_app(fake: FakeTasks, aoe: FakeAoe | None = None, spawn: FakeSpawn | None = None) -> App:
+    app = App(run=fake, now=lambda: NOW, run_aoe=aoe or FakeAoe(), spawn=spawn or FakeSpawn())
     app.reload()
     return app
 
 
-def start(fake: FakeTasks, task_id: int, *keys: str) -> App:
-    app = open_app(fake)
+def start(fake: FakeTasks, task_id: int, *keys: str, aoe: FakeAoe | None = None, spawn: FakeSpawn | None = None) -> App:
+    app = open_app(fake, aoe, spawn)
     press(app, *["j"] * (task_id - 1))
     assert app.view.selected == task_id
     press(app, *keys)
@@ -646,3 +710,368 @@ def test_a_reload_with_fewer_entries_clamps_detail_index_to_the_new_last() -> No
     fake.tasks[6]["followups"] = [followup(61)]
     app.key("r")
     assert app.view.detail_index == 0
+
+
+PROJECTS_CALL = ["projects", "--json"]
+AOE_LIST_ACME = ["list", "--json", "-p", "acme"]
+DEFAULT_QUESTION = "Where does this stand?"
+
+
+def ask(
+    fake: FakeTasks,
+    aoe: FakeAoe,
+    spawn: FakeSpawn,
+    task_id: int,
+    answer: str = "",
+    view: tuple[str, ...] = (),
+) -> App:
+    return start(fake, task_id, *view, "c", *answer, "enter", aoe=aoe, spawn=spawn)
+
+
+def send_argv(profile: str, session_id: str, message: str) -> list[str]:
+    return ["aoe", "send", "-p", profile, session_id, "--", message]
+
+
+def add_argv(profile: str, message: str) -> list[str]:
+    intro = f"This is Joao's conversation about the tasks in his worklog, aoe profile {profile}. Ask him before you change the worklog."
+    return [
+        "aoe",
+        "add",
+        str(Path.home()),
+        "-p",
+        profile,
+        "--tool",
+        "claude",
+        "--title",
+        f"tasks-{profile}",
+        "--trust-hooks",
+        "--launch",
+        "--prompt",
+        f"{intro} {message}",
+    ]
+
+
+@pytest.mark.parametrize("view", [(), ("enter",)], ids=["list-view", "detail-view"])
+def test_c_opens_the_ask_prompt_for_the_selected_task(view: tuple[str, ...]) -> None:
+    app = start(FakeTasks(), 3, *view, "c")
+    assert app.view.prompt == "ask about #3: "
+    assert app.view.prompt_text == ""
+
+
+def test_esc_closes_the_ask_prompt_and_runs_nothing() -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    app = start(fake, 3, "c", "h", "i", "esc", aoe=aoe, spawn=spawn)
+    assert app.view.prompt is None
+    assert fake.calls == [LIST]
+    assert aoe.calls == []
+    assert spawn.calls == []
+
+
+@pytest.mark.parametrize(
+    ("setup", "keys"),
+    [
+        pytest.param(lambda fake: fake.tasks.clear(), ("c",), id="empty-list"),
+        pytest.param(lambda fake: [fake.tasks.pop(i) for i in (1, 4, 5)], ("n", "c"), id="needs-you-filter-hides-all"),
+    ],
+)
+def test_c_without_a_selected_task_says_so_and_opens_no_prompt(
+    setup: Callable[[FakeTasks], object], keys: tuple[str, ...]
+) -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    setup(fake)
+    app = open_app(fake, aoe, spawn)
+    press(app, *keys)
+    assert app.view.selected is None
+    assert app.view.status == "select a task first"
+    assert app.view.prompt is None
+    assert aoe.calls == []
+    assert spawn.calls == []
+
+
+def test_enter_sends_to_the_newest_live_session_of_the_profile() -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    aoe.sessions = [
+        session("older", created_at="2026-12-10T09:00:00Z"),
+        session("newest", created_at="2026-12-18T09:00:00Z"),
+        session("other-profile", profile="zeta", created_at="2026-12-19T09:00:00Z"),
+        session("archived", state="archived", created_at="2026-12-19T09:00:00Z"),
+        session("other-title", title="followups-acme", created_at="2026-12-19T09:00:00Z"),
+    ]
+    app = ask(fake, aoe, spawn, 3, "where is it")
+    assert aoe.calls == [AOE_LIST_ACME]
+    assert spawn.calls == [send_argv("acme", "newest", "About task #3 (run `tasks show 3`): where is it")]
+    assert app.view.status == "sending to tasks-acme"
+    assert app.view.prompt is None
+    assert fake.writes == []
+
+
+@pytest.mark.parametrize("prompt_open", [False, True], ids=["prompt-closed", "prompt-open"])
+def test_a_send_that_exits_zero_reads_sent_at_the_next_refresh(prompt_open: bool) -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    aoe.sessions = [session("s1")]
+    app = ask(fake, aoe, spawn, 1)
+    assert app.view.status == "sending to tasks-acme"
+    if prompt_open:
+        press(app, "c", "x")
+    app.refresh()
+    assert app.view.status == "sending to tasks-acme"
+    spawn.children[0].code = 0
+    app.refresh()
+    assert app.view.status == "sent to tasks-acme"
+    assert (app.view.prompt is not None) is prompt_open
+
+
+@pytest.mark.parametrize("answer", ["", "   "], ids=["empty", "blank"])
+def test_an_empty_or_blank_answer_asks_where_the_task_stands(answer: str) -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    aoe.sessions = [session("s1")]
+    ask(fake, aoe, spawn, 2, answer, view=("enter",))
+    assert spawn.calls == [send_argv("acme", "s1", f"About task #2 (run `tasks show 2`): {DEFAULT_QUESTION}")]
+
+
+@pytest.mark.parametrize(
+    ("task_id", "profile", "sessions"),
+    [
+        pytest.param(1, "acme", [], id="empty-list"),
+        pytest.param(
+            5,
+            "zeta",
+            [session("old", profile="zeta", state="archived"), session("mine", profile="acme")],
+            id="only-other-profiles-and-archived",
+        ),
+    ],
+)
+def test_enter_opens_the_profile_session_when_none_is_live(task_id: int, profile: str, sessions: list[dict]) -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    aoe.sessions = sessions
+    app = ask(fake, aoe, spawn, task_id, "status?")
+    message = f"About task #{task_id} (run `tasks show {task_id}`): status?"
+    assert aoe.calls == [["list", "--json", "-p", profile]]
+    assert spawn.calls == [add_argv(profile, message)]
+    assert app.view.status == f"opening tasks-{profile}"
+    assert fake.writes == []
+
+
+def set_profile_rows(fake: FakeTasks, task_id: int, subproject: str | None) -> None:
+    fake.projects = [
+        {"project": "Acme", "subproject": "", "profile": "acme"},
+        {"project": "Acme", "subproject": "web", "profile": "acme-web"},
+    ]
+    fake.tasks[task_id]["subproject"] = subproject
+
+
+@pytest.mark.parametrize(
+    ("subproject", "profile"),
+    [
+        pytest.param("web", "acme-web", id="subproject-row"),
+        pytest.param("api", "acme", id="falls-back-to-the-project-row"),
+        pytest.param(None, "acme", id="no-subproject-matches-the-empty-row"),
+    ],
+)
+def test_the_profile_comes_from_the_row_of_the_tasks_project_and_subproject(
+    subproject: str | None, profile: str
+) -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    set_profile_rows(fake, 4, subproject)
+    ask(fake, aoe, spawn, 4)
+    assert aoe.calls == [["list", "--json", "-p", profile]]
+    argv = spawn.calls[0]
+    assert ("-p", profile) in itertools.pairwise(argv)
+
+
+def drop_profile(fake: FakeTasks) -> None:
+    del fake.projects[0]["profile"]
+
+
+def blank_profile(fake: FakeTasks) -> None:
+    fake.projects[0]["profile"] = ""
+
+
+def blank_subproject_profile(fake: FakeTasks) -> None:
+    fake.tasks[4]["subproject"] = "web"
+    fake.projects[1]["profile"] = ""
+
+
+def add_task_without_a_row(fake: FakeTasks) -> None:
+    fake.tasks[7] = make_task(7, "Zulu", "todo")
+
+
+@pytest.mark.parametrize(
+    ("task_id", "setup", "project"),
+    [
+        pytest.param(1, drop_profile, "Acme", id="profile-missing"),
+        pytest.param(1, blank_profile, "Acme", id="profile-empty"),
+        pytest.param(4, blank_subproject_profile, "Acme", id="subproject-row-profile-empty"),
+        pytest.param(7, add_task_without_a_row, "Zulu", id="no-row-for-the-project"),
+    ],
+)
+def test_a_task_without_a_profile_says_so_and_spawns_nothing(
+    task_id: int, setup: Callable[[FakeTasks], None], project: str
+) -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    setup(fake)
+    app = ask(fake, aoe, spawn, task_id)
+    assert app.view.status == f"no aoe profile for {project}"
+    assert aoe.calls == []
+    assert spawn.calls == []
+
+
+def test_enter_waits_for_a_profile_session_that_is_still_opening_then_lists_again() -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    app = ask(fake, aoe, spawn, 1, "first")
+    assert len(spawn.calls) == 1
+    assert spawn.children[0].poll() is None
+    calls_before = (list(fake.calls), list(aoe.calls))
+    press(app, "c", *"second", "enter")
+    assert app.view.status == "tasks-acme is still opening"
+    assert (fake.calls, aoe.calls) == calls_before
+    assert len(spawn.calls) == 1
+    spawn.children[0].code = 0
+    aoe.sessions = [session("up")]
+    press(app, "c", *"third", "enter")
+    assert aoe.calls == [AOE_LIST_ACME, AOE_LIST_ACME]
+    assert spawn.calls[1] == send_argv("acme", "up", "About task #1 (run `tasks show 1`): third")
+    assert app.view.status == "sending to tasks-acme"
+
+
+@pytest.mark.parametrize(
+    ("live", "verb", "error", "tail", "prompt_open"),
+    [
+        pytest.param(False, "opening", "boom: no room", "boom: no room", False, id="opening-with-stderr"),
+        pytest.param(False, "opening", "", "exited with 2", True, id="opening-without-stderr-prompt-open"),
+        pytest.param(True, "sending to", "boom: gone", "boom: gone", True, id="sending-with-stderr-prompt-open"),
+        pytest.param(True, "sending to", "", "exited with 2", False, id="sending-without-stderr"),
+    ],
+)
+def test_a_spawned_command_that_fails_is_reported_at_the_next_refresh(
+    live: bool, verb: str, error: str, tail: str, prompt_open: bool
+) -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    aoe.sessions = [session("s1")] if live else []
+    app = ask(fake, aoe, spawn, 1)
+    if prompt_open:
+        press(app, "c", "x")
+    spawn.children[0].code = 2
+    spawn.children[0].error = error
+    app.refresh()
+    assert app.view.status == f"{verb} tasks-acme failed: {tail}"
+    assert (app.view.prompt is not None) is prompt_open
+
+
+@pytest.mark.parametrize(
+    ("break_it", "expected"),
+    [
+        pytest.param(
+            lambda fake, aoe: fake.failing.update(projects="tasks: database is locked"),
+            lambda status: status == "tasks: database is locked",
+            id="tasks-projects-fails",
+        ),
+        pytest.param(
+            lambda fake, aoe: aoe.failing.update(list="aoe: command not found"),
+            lambda status: status == "aoe: command not found",
+            id="aoe-list-fails",
+        ),
+        pytest.param(
+            lambda fake, aoe: aoe.raw.update(list="{not json"),
+            lambda status: status.startswith("aoe unreadable: "),
+            id="aoe-list-not-json",
+        ),
+        pytest.param(
+            lambda fake, aoe: aoe.raw.update(list='{"id": "s1"}'),
+            lambda status: status.startswith("aoe unreadable: "),
+            id="aoe-list-not-a-list",
+        ),
+        pytest.param(
+            lambda fake, aoe: aoe.raw.update(list='["s1"]'),
+            lambda status: status.startswith("aoe unreadable: "),
+            id="aoe-list-entry-not-an-object",
+        ),
+        pytest.param(
+            lambda fake, aoe: aoe.raw.update(list=json.dumps([{**session("s1"), "created_at": 5}])),
+            lambda status: status.startswith("aoe unreadable: "),
+            id="aoe-list-created-at-not-a-string",
+        ),
+    ],
+)
+def test_a_failing_or_unreadable_read_shows_its_error_and_spawns_nothing(
+    break_it: Callable[[FakeTasks, FakeAoe], object], expected: Callable[[str], bool]
+) -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    break_it(fake, aoe)
+    app = ask(fake, aoe, spawn, 1)
+    assert expected(app.view.status)
+    assert spawn.calls == []
+    assert fake.writes == []
+
+
+def ask_again(app: App, answer: str = "") -> None:
+    press(app, "c", *answer, "enter")
+
+
+def test_a_failure_that_ended_behind_the_open_prompt_is_shown_once_with_the_next_send() -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    aoe.sessions = [session("s1")]
+    app = ask(fake, aoe, spawn, 1)
+    press(app, "c")
+    spawn.children[0].code = 1
+    spawn.children[0].error = "boom"
+    app.refresh()
+    press(app, *"again", "enter")
+    assert app.view.status == "sending to tasks-acme failed: boom · sending to tasks-acme"
+    spawn.children[1].code = 0
+    app.refresh()
+    assert app.view.status == "sent to tasks-acme"
+
+
+def test_two_children_that_fail_before_one_refresh_are_both_reported() -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    aoe.sessions = [session("s1"), session("z1", profile="zeta")]
+    app = ask(fake, aoe, spawn, 1)
+    press(app, *["j"] * 4)
+    assert app.view.selected == 5
+    ask_again(app)
+    for child, error in zip(spawn.children, ["boom", "bang"], strict=True):
+        child.code = 1
+        child.error = error
+    app.refresh()
+    assert app.view.status == "sending to tasks-acme failed: boom · sending to tasks-zeta failed: bang"
+
+
+def test_a_second_send_to_the_same_profile_keeps_watching_the_first() -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    aoe.sessions = [session("s1")]
+    app = ask(fake, aoe, spawn, 1, "first")
+    ask_again(app, "second")
+    assert len(spawn.children) == 2
+    spawn.children[0].code = 1
+    spawn.children[0].error = "boom"
+    spawn.children[1].code = 0
+    app.refresh()
+    assert "sending to tasks-acme failed: boom" in app.view.status
+
+
+def test_a_profile_is_still_opening_while_an_opening_child_runs_beside_a_send() -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    aoe.sessions = [session("s1")]
+    app = ask(fake, aoe, spawn, 1, "first")
+    aoe.sessions = []
+    ask_again(app, "second")
+    assert spawn.calls[1][:2] == ["aoe", "add"]
+    aoe.sessions = [session("up")]
+    ask_again(app, "third")
+    assert app.view.status == "tasks-acme is still opening"
+    assert len(spawn.calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("live", "verb"),
+    [pytest.param(True, "sending to", id="send"), pytest.param(False, "opening", id="open")],
+)
+def test_a_spawn_that_cannot_start_is_reported_and_leaves_nothing_to_watch(live: bool, verb: str) -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    aoe.sessions = [session("s1")] if live else []
+    spawn.raises = OSError(11, "Resource temporarily unavailable")
+    app = ask(fake, aoe, spawn, 1)
+    assert app.view.status == f"{verb} tasks-acme failed: Resource temporarily unavailable"
+    app.refresh()
+    assert app.view.status == f"{verb} tasks-acme failed: Resource temporarily unavailable"

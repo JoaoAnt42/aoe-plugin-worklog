@@ -7,6 +7,7 @@ An [Agent of Empires](https://github.com/agent-of-empires/agent-of-empires) plug
 - aoe 1.29.0 or newer (plugin API 43).
 - Python 3.11 or newer as `python3` on PATH. There is no build step and nothing to install.
 - The `tasks` CLI on PATH. The plugin reads and writes the worklog only through it.
+- The `aoe` CLI on PATH, to send a question about a task to a session.
 
 ## Install
 
@@ -42,11 +43,22 @@ Blockers don't count, because they wait on someone else.
 | `f` | Mark the selected follow-up done, after `y` |
 | `u` | Remove the selected blocker, after `y` |
 | `w` | Edit `waiting` on a `todo` or `followup` task |
+| `c` | Ask about the selected task: type a question, then Enter sends it (empty asks "Where does this stand?") |
 | `a` | Add a `todo` task: pick a project with up and down, then type a title |
 
 `d` and `w` refuse other statuses, because Memento owns `ongoing` and `pending` tasks. Any key but `y` cancels a confirmation.
 
 There is no quit key. Ctrl-C, or stopping the session, restores the terminal and exits.
+
+## Asking about a task
+
+`c` sends your question to one Claude conversation per aoe profile, named `tasks-<profile>`. The profile is the one `tasks projects` lists for the task's project. The message names the task and tells the session to run `tasks show <id>`, so the session reads the task itself.
+
+- If a live `tasks-<profile>` session exists, the plugin sends the question with `aoe send`. That also revives it when it's stopped. The status line reads `sending to tasks-<profile>` until aoe confirms, then `sent to tasks-<profile>`.
+- If there is none, the plugin opens it with `aoe add`, in your home directory, and the question is its first prompt. The new session is told to ask you before it changes the worklog. Opening can take a while; while it runs, `c` on that profile says `tasks-<profile> is still opening`.
+- A failure of either command shows on the status line at the next refresh.
+
+The plugin never writes to the task.
 
 ## Credit
 

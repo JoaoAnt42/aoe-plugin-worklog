@@ -15,6 +15,7 @@ from worklog_terminal import keys, screen, tasks_cli
 from worklog_terminal.app import App
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from types import FrameType
 
     from worklog_terminal.tasks_cli import Outcome
@@ -31,10 +32,13 @@ def _write(text: str) -> None:
     sys.stdout.buffer.flush()
 
 
-def _run_and_discard_typeahead(args: list[str]) -> Outcome:
-    outcome = tasks_cli.run(args)
-    termios.tcflush(STDIN, termios.TCIFLUSH)
-    return outcome
+def _discarding_typeahead(program: str) -> Callable[[list[str]], Outcome]:
+    def run(args: list[str]) -> Outcome:
+        outcome = tasks_cli.run(args, program=program)
+        termios.tcflush(STDIN, termios.TCIFLUSH)
+        return outcome
+
+    return run
 
 
 def _now() -> datetime:
@@ -95,7 +99,13 @@ def main() -> int:
         signal.signal(signal.SIGWINCH, on_resize)
         signal.signal(signal.SIGTERM, _stop)
         signal.signal(signal.SIGHUP, _stop)
-        _loop(App(_run_and_discard_typeahead, _now), wake)
+        app = App(
+            run=_discarding_typeahead("tasks"),
+            now=_now,
+            run_aoe=_discarding_typeahead("aoe"),
+            spawn=tasks_cli.spawn,
+        )
+        _loop(app, wake)
     finally:
         for signum in (signal.SIGTERM, signal.SIGHUP):
             signal.signal(signum, signal.SIG_IGN)
