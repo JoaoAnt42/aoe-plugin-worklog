@@ -12,6 +12,9 @@ if TYPE_CHECKING:
 
 SELECTED = ">"
 UNSELECTED = " "
+DETAIL_INDENT = "      "
+
+Body = tuple[list[str], list[str], tuple[int, int] | None]
 
 
 def _needs_you_line(count: int) -> str:
@@ -20,41 +23,53 @@ def _needs_you_line(count: int) -> str:
     return f"{count} needs you" if count == 1 else f"{count} need you"
 
 
-def _markers(task: Task, now: datetime) -> str:
-    found = []
-    if task.blockers:
-        found.append("blocked")
+def _counts(values: list[str]) -> str:
+    return "".join(f" {value:>{len(name)}}" for name, value in zip(model.BUCKETS, values, strict=True))
+
+
+def _overview(view: ViewState, tasks: list[Task], cols: int, now: datetime) -> Body:
+    groups = model.grouped(tasks, now)
+    if not groups:
+        return [], ["no tasks"], None
+    room = max(cols - 2 - cells(_counts(list(model.BUCKETS))), 0)
+    header = f"{UNSELECTED} {pad('project', room)}{_counts(list(model.BUCKETS))}"
+    lines = [
+        f"{SELECTED if project == view.project else UNSELECTED} {pad(clean(project), room)}"
+        f"{_counts([str(len(found)) if found else '·' for found in buckets.values()])}"
+        for project, buckets in groups.items()
+    ]
+    focus = next((index for index, project in enumerate(groups) if project == view.project), None)
+    return [header], lines, None if focus is None else (focus, 1)
+
+
+def _task_lines(task: Task, cols: int, now: datetime) -> list[str]:
+    entries = [f"{clean(b.who)}: {clean(b.what)} · since {clean(b.since) or '?'}" for b in task.blockers]
     if task.waiting:
-        found.append("waiting")
-    if any(model.is_due(followup, now) for followup in task.followups):
-        found.append("due")
-    return "".join(f"[{name}] " for name in found)
+        entries.append(f"waiting: {clean(task.waiting)}")
+    entries += [
+        f"{clean(f.when)}: {clean(f.what)}" + (" [due]" if model.is_due(f, now) else "") for f in task.followups
+    ]
+    return [DETAIL_INDENT + row for entry in entries for row in wrap(entry, cols - len(DETAIL_INDENT))]
 
 
-def _task_row(task: Task, arrow: str, now: datetime) -> str:
-    return f"{arrow}   #{task.id} {_markers(task, now)}{clean(task.title)}"
-
-
-def _list_lines(view: ViewState, tasks: list[Task], now: datetime) -> tuple[list[str], int | None]:
-    shown = model.ordered(view, tasks, now)
-    if not shown:
-        return ["no tasks"], None
+def _project_view(view: ViewState, tasks: list[Task], cols: int, now: datetime) -> Body:
+    buckets = model.grouped(tasks, now).get(view.project or "", {})
     lines: list[str] = []
-    focus: int | None = None
-    last_project: str | None = None
-    last_status: str | None = None
-    for task in shown:
-        label = model.project_label(task)
-        if label != last_project:
-            lines.append(label)
-            last_project, last_status = label, None
-        if task.status != last_status:
-            lines.append(f"  {clean(task.status)}")
-            last_status = task.status
-        if task.id == view.selected:
-            focus = len(lines)
-        lines.append(_task_row(task, SELECTED if task.id == view.selected else UNSELECTED, now))
-    return lines, focus
+    span: tuple[int, int] | None = None
+    for name in model.BUCKETS:
+        found = buckets.get(name, [])
+        if not found:
+            continue
+        lines.append(f"  {name} ({len(found)})")
+        for task in found:
+            start = len(lines)
+            sub = f"[{clean(task.subproject)}] " if task.subproject else ""
+            arrow = SELECTED if task.id == view.selected else UNSELECTED
+            lines.append(f"{arrow}   #{task.id} {sub}{clean(task.title)}")
+            lines.extend(_task_lines(task, cols, now))
+            if task.id == view.selected:
+                span = (start, len(lines) - start)
+    return [clean(view.project)], lines or ["no tasks"], span
 
 
 def _entry(index: int, chosen: int, text: str) -> str:
@@ -81,6 +96,18 @@ def _detail_lines(view: ViewState, task: Task, cols: int, now: datetime) -> tupl
     return lines, focus
 
 
+def _detail(view: ViewState, task: Task, cols: int, now: datetime) -> Body:
+    lines, focus = _detail_lines(view, task, cols, now)
+    return [], lines, None if focus is None else (focus, 1)
+
+
+def _focus(span: tuple[int, int] | None, height: int) -> int | None:
+    if span is None:
+        return None
+    start, length = span
+    return start + length // 2 if length <= height else start
+
+
 def _window(lines: list[str], focus: int | None, height: int) -> list[str]:
     if height <= 0:
         return []
@@ -100,10 +127,15 @@ def _last_row(view: ViewState, cols: int) -> str:
 
 def frame(view: ViewState, tasks: list[Task], cols: int, rows: int, now: datetime) -> list[str]:
     needs = _needs_you_line(model.count(tasks, now))
-    if view.needs_you_only and not view.detail:
-        needs += "  (only these)"
-    task = next((t for t in tasks if t.id == view.selected), None) if view.detail else None
-    lines, focus = _detail_lines(view, task, cols, now) if task else _list_lines(view, tasks, now)
-    body = _window(lines, focus, rows - 2)
-    out = [needs, *body, *[""] * (rows - 2 - len(body)), _last_row(view, cols)]
+    task = next((t for t in tasks if t.id == view.selected), None) if view.project_open and view.detail else None
+    if task:
+        fixed, lines, span = _detail(view, task, cols, now)
+    elif view.project_open:
+        fixed, lines, span = _project_view(view, tasks, cols, now)
+    else:
+        fixed, lines, span = _overview(view, tasks, cols, now)
+    height = max(rows - 2, 0)
+    room = max(height - len(fixed), 0)
+    body = [*fixed, *_window(lines, _focus(span, room), room)][:height]
+    out = [needs, *body, *[""] * (height - len(body)), _last_row(view, cols)]
     return [pad(row, cols) for row in out[:rows]]
