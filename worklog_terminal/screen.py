@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 SELECTED = ">"
 UNSELECTED = " "
 DETAIL_INDENT = "      "
+LINK_PREFIX = "link: "
 
 Body = tuple[list[str], list[str], tuple[int, int] | None]
 
@@ -84,7 +85,11 @@ def _detail_lines(view: ViewState, task: Task, cols: int, now: datetime) -> tupl
         lines.append(f"plan: {clean(task.plan)}")
     for link in task.links:
         label = f"  {clean(link.label)}" if link.label else ""
-        lines.extend(wrap(f"link: {clean(link.url)}{label}", cols))
+        target = f"{clean(link.url)}{label}"
+        first = wrap(target, cols - len(LINK_PREFIX))[0]
+        lines.append(LINK_PREFIX + first)
+        if target[len(first) :].strip():
+            lines.extend(wrap(target[len(first) :].lstrip(), cols))
     entries = [f"{b.id}  {clean(b.who)}: {clean(b.what)}  since {clean(b.since) or '?'}" for b in task.blockers]
     entries += [
         f"{f.id}  {clean(f.when)}  {clean(f.what)}" + ("  [due]" if model.is_due(f, now) else "")

@@ -54,7 +54,13 @@ def wrap(text: str, width: int) -> list[str]:
         return [text]
     rows = []
     while cells(text) > width:
-        cut = max(head(text, width), 1)
+        fits = head(text, width)
+        space = text.rfind(" ", 1, fits + 1)
+        if space > 0:
+            rows.append(text[:space])
+            text = text[space + 1 :]
+            continue
+        cut = max(fits, 1)
         rows.append(text[:cut])
         text = text[cut:]
     return [*rows, text]
