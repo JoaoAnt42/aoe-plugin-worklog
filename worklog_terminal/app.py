@@ -125,10 +125,12 @@ class App:
             self.reload()
             if self._read_error:
                 return
-        if self._unseen or sent:
+        if not (self._unseen or sent):
+            return
+        if self.view.prompt is None:
+            self._say(sent)
+        else:
             self._set(status=self._compose(sent))
-            if self.view.prompt is None:
-                self._unseen.clear()
 
     def _reap(self) -> str:
         sent = ""

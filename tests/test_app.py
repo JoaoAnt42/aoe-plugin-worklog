@@ -1008,7 +1008,7 @@ def ask_again(app: App, answer: str = "") -> None:
     press(app, "c", *answer, "enter")
 
 
-def test_a_failure_that_ended_behind_the_open_prompt_is_not_lost_when_the_next_send_starts() -> None:
+def test_a_failure_that_ended_behind_the_open_prompt_is_shown_once_with_the_next_send() -> None:
     fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
     aoe.sessions = [session("s1")]
     app = ask(fake, aoe, spawn, 1)
@@ -1017,19 +1017,7 @@ def test_a_failure_that_ended_behind_the_open_prompt_is_not_lost_when_the_next_s
     spawn.children[0].error = "boom"
     app.refresh()
     press(app, *"again", "enter")
-    assert "sending to tasks-acme failed: boom" in app.view.status
-    assert app.view.status.endswith(" · sending to tasks-acme")
-
-
-def test_a_failure_is_shown_once() -> None:
-    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
-    aoe.sessions = [session("s1")]
-    app = ask(fake, aoe, spawn, 1)
-    press(app, "c")
-    spawn.children[0].code = 1
-    spawn.children[0].error = "boom"
-    app.refresh()
-    press(app, *"again", "enter")
+    assert app.view.status == "sending to tasks-acme failed: boom · sending to tasks-acme"
     spawn.children[1].code = 0
     app.refresh()
     assert app.view.status == "sent to tasks-acme"
