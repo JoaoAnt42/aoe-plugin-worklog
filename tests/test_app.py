@@ -729,7 +729,7 @@ def send_argv(profile: str, session_id: str, message: str) -> list[str]:
 
 
 def add_argv(profile: str, message: str) -> list[str]:
-    intro = f"This is Joao's conversation about the tasks in his worklog, aoe profile {profile}."
+    intro = f"This is Joao's conversation about the tasks in his worklog, aoe profile {profile}. Ask him before you change the worklog."
     return [
         "aoe",
         "add",
@@ -796,9 +796,28 @@ def test_enter_sends_to_the_newest_live_session_of_the_profile() -> None:
     app = ask(fake, aoe, spawn, 3, "where is it")
     assert aoe.calls == [AOE_LIST_ACME]
     assert spawn.calls == [send_argv("acme", "newest", "About task #3 (run `tasks show 3`): where is it")]
-    assert app.view.status == "sent to tasks-acme"
+    assert app.view.status == "sending to tasks-acme"
     assert app.view.prompt is None
     assert fake.writes == []
+    spawn.children[0].code = 0
+    app.refresh()
+    assert app.view.status == "sent to tasks-acme"
+
+
+@pytest.mark.parametrize("prompt_open", [False, True], ids=["prompt-closed", "prompt-open"])
+def test_a_send_that_exits_zero_reads_sent_at_the_next_refresh(prompt_open: bool) -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    aoe.sessions = [session("s1")]
+    app = ask(fake, aoe, spawn, 1)
+    assert app.view.status == "sending to tasks-acme"
+    if prompt_open:
+        press(app, "c", "x")
+    app.refresh()
+    assert app.view.status == "sending to tasks-acme"
+    spawn.children[0].code = 0
+    app.refresh()
+    assert app.view.status == "sent to tasks-acme"
+    assert (app.view.prompt is not None) is prompt_open
 
 
 @pytest.mark.parametrize("answer", ["", "   "], ids=["empty", "blank"])
@@ -910,7 +929,7 @@ def test_enter_waits_for_a_profile_session_that_is_still_opening_then_lists_agai
     press(app, "c", *"third", "enter")
     assert aoe.calls == [AOE_LIST_ACME, AOE_LIST_ACME]
     assert spawn.calls[1] == send_argv("acme", "up", "About task #1 (run `tasks show 1`): third")
-    assert app.view.status == "sent to tasks-acme"
+    assert app.view.status == "sending to tasks-acme"
 
 
 @pytest.mark.parametrize(
