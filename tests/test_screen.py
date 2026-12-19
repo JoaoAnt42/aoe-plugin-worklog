@@ -233,8 +233,33 @@ def test_project_view_wraps_a_long_detail_line_keeping_its_indent(fields: dict, 
             break
         block.append(row)
     assert len(block) > 1
-    assert all(indent_of(row) >= indent_of(block[0]) > 0 for row in block)
-    assert "".join(block).replace(" ", "") == line.replace(" ", "")
+    indent = indent_of(block[0])
+    assert indent > 0
+    assert all(indent_of(row) == indent for row in block)
+    assert all(not row[indent:].startswith(" ") for row in block)
+    assert " ".join(row.strip() for row in block) == line
+
+
+def test_project_view_cuts_a_word_wider_than_the_row_at_the_width_and_keeps_every_row_in_bounds() -> None:
+    url = "https://example.com/" + "".join(str(n % 10) for n in range(90))
+    line = f"waiting: see {url} today"
+    rows = render([make_task(1, waiting=f"see {url} today")], view_at("project", 1), cols=40, rows=30)
+    start = rows.index(task_row(rows, 1))
+    block = []
+    for row in rows[start + 1 : -1]:
+        if not row.strip():
+            break
+        block.append(row)
+    indent = indent_of(block[0])
+    width = 40 - indent
+    assert all(text.cells(row) == 40 for row in block)
+    assert all(indent_of(row) == indent for row in block)
+    assert all(not row[indent:].startswith(" ") for row in block)
+    assert "".join(row.replace(" ", "") for row in block) == line.replace(" ", "")
+    pieces = [row.strip() for row in block if "0123" in row or "https" in row]
+    assert len(pieces) > 1
+    assert all(text.cells(piece) == width for piece in pieces[:-1])
+    assert not any("…" in row for row in block)
 
 
 def test_last_row_is_the_status_line() -> None:
@@ -420,3 +445,10 @@ def test_wrap_cuts_by_cells_and_never_loops_on_a_char_wider_than_the_width() -> 
     assert text.wrap("漢字🎉", 4) == ["漢字", "🎉"]
     assert "".join(text.wrap("漢字", 1)) == "漢字"
     assert text.wrap("", 5) == [""]
+
+
+def test_wrap_breaks_at_word_boundaries_and_drops_the_space_it_broke_on() -> None:
+    assert text.wrap("aaa bbb ccc", 7) == ["aaa bbb", "ccc"]
+    assert text.wrap("aaa bbb", 3) == ["aaa", "bbb"]
+    assert text.wrap("aaa bbb ccc ddd", 8) == ["aaa bbb", "ccc ddd"]
+    assert text.wrap("aaa bbb", 7) == ["aaa bbb"]
