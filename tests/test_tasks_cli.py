@@ -176,7 +176,9 @@ def test_spawn_gives_the_child_dev_null_for_stdin_and_stdout_and_a_file_for_stde
     tmp_path: Path, started_pids: list[int]
 ) -> None:
     fds = tmp_path / "fds"
-    body = f"readlink /proc/$$/fd/0 /proc/$$/fd/1 /proc/$$/fd/2 > {fds}\ncat >/dev/null"
+    body = (
+        f'links=$(readlink /proc/$$/fd/0 /proc/$$/fd/1 /proc/$$/fd/2)\nprintf "%s\\n" "$links" > {fds}\ncat >/dev/null'
+    )
     child = tasks_cli.spawn(script_argv(tmp_path, body))
     started_pid(tmp_path, started_pids)
     assert finished(child) == 0
