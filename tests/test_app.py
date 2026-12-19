@@ -2,12 +2,13 @@ import copy
 import itertools
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from worklog_terminal import screen
+from worklog_terminal import model, screen
 from worklog_terminal.app import App
 from worklog_terminal.tasks_cli import Outcome
 
@@ -203,41 +204,96 @@ def open_app(fake: FakeTasks, aoe: FakeAoe | None = None, spawn: FakeSpawn | Non
 
 def start(fake: FakeTasks, task_id: int, *keys: str, aoe: FakeAoe | None = None, spawn: FakeSpawn | None = None) -> App:
     app = open_app(fake, aoe, spawn)
-    press(app, *["j"] * (task_id - 1))
+    project = next(t.project for t in app.tasks if t.id == task_id)
+    groups = model.grouped(app.tasks, NOW)
+    order = [t.id for bucket in model.BUCKETS for t in groups[project][bucket]]
+    press(app, *["j"] * list(groups).index(project), "enter", *["j"] * order.index(task_id))
+    assert app.view.project == project
     assert app.view.selected == task_id
     press(app, *keys)
     return app
 
 
-def test_reload_reads_the_list_first_and_selects_the_first_task() -> None:
+LEVELS = ["overview", "project", "detail"]
+
+
+def reach(fake: FakeTasks, level: str) -> App:
+    app = open_app(fake) if level == "overview" else start(fake, 2, *(("enter",) if level == "detail" else ()))
+    assert (app.view.project, app.view.project_open, app.view.detail) == (
+        "Acme",
+        level != "overview",
+        level == "detail",
+    )
+    return app
+
+
+def test_reload_reads_the_list_first_and_opens_the_overview_on_the_first_project() -> None:
     fake = FakeTasks()
     app = open_app(fake)
     assert fake.calls == [LIST]
-    assert app.view.selected == 1
+    assert app.view.project == "Acme"
+    assert app.view.project_open is False
     assert app.view.detail is False
 
 
 @pytest.mark.parametrize(("forward", "backward"), [("j", "k"), ("down", "up")])
-def test_selection_walks_task_rows_in_project_then_status_order(forward: str, backward: str) -> None:
+def test_selection_walks_project_rows_in_the_overview(forward: str, backward: str) -> None:
     app = open_app(FakeTasks())
-    seen_forward = []
-    for _ in range(5):
+    app.key(forward)
+    assert app.view.project == "Zeta"
+    app.key(backward)
+    assert app.view.project == "Acme"
+    assert app.view.project_open is False
+
+
+@pytest.mark.parametrize(("forward", "backward"), [("j", "k"), ("down", "up")])
+def test_selection_walks_task_rows_in_bucket_order_in_the_project_view(forward: str, backward: str) -> None:
+    app = open_app(FakeTasks())
+    app.key("enter")
+    seen_forward = [app.view.selected]
+    for _ in range(3):
         app.key(forward)
         seen_forward.append(app.view.selected)
     seen_backward = []
-    for _ in range(5):
+    for _ in range(3):
         app.key(backward)
         seen_backward.append(app.view.selected)
-    assert seen_forward == [2, 3, 4, 5, 6]
-    assert seen_backward == [5, 4, 3, 2, 1]
-
-
-def test_enter_opens_detail_and_esc_closes_it() -> None:
-    app = start(FakeTasks(), 2, "enter")
-    assert app.view.detail is True
-    assert app.view.selected == 2
-    app.key("esc")
+    assert seen_forward == [4, 1, 2, 3]
+    assert seen_backward == [2, 1, 4]
+    assert app.view.project == "Acme"
     assert app.view.detail is False
+
+
+@pytest.mark.parametrize(("moves", "project", "first"), [(0, "Acme", 4), (1, "Zeta", 5)])
+def test_enter_on_a_project_opens_its_project_view_on_its_first_task(moves: int, project: str, first: int) -> None:
+    app = open_app(FakeTasks())
+    press(app, *["j"] * moves, "enter")
+    assert app.view.project_open is True
+    assert app.view.project == project
+    assert app.view.selected == first
+    assert app.view.detail is False
+
+
+@pytest.mark.parametrize(("task_id", "project"), [(2, "Acme"), (6, "Zeta")])
+def test_enter_opens_detail_and_esc_walks_back_up_a_level_at_a_time(task_id: int, project: str) -> None:
+    app = start(FakeTasks(), task_id, "enter")
+    assert app.view.detail is True
+    assert app.view.selected == task_id
+    app.key("esc")
+    assert (app.view.detail, app.view.project_open) == (False, True)
+    assert (app.view.project, app.view.selected) == (project, task_id)
+    app.key("esc")
+    assert (app.view.project_open, app.view.project) == (False, project)
+    before = app.view
+    app.key("esc")
+    assert app.view == before
+
+
+def test_enter_in_the_detail_reopens_it_on_the_first_entry() -> None:
+    app = start(FakeTasks(), 2, "enter", "j", "enter")
+    assert app.view.detail is True
+    assert app.view.detail_index == 0
+    assert app.view.selected == 2
 
 
 def test_detail_selection_moves_over_blockers_then_followups() -> None:
@@ -250,12 +306,47 @@ def test_detail_selection_moves_over_blockers_then_followups() -> None:
     assert app.view.selected == 2
 
 
-def test_n_toggles_the_needs_you_filter() -> None:
-    app = open_app(FakeTasks())
+@pytest.mark.parametrize("level", LEVELS)
+def test_n_runs_nothing_and_changes_no_view_state(level: str) -> None:
+    fake = FakeTasks()
+    app = reach(fake, level)
+    before = app.view
     app.key("n")
-    assert app.view.needs_you_only is True
-    app.key("n")
-    assert app.view.needs_you_only is False
+    assert app.view == before
+    assert fake.calls == [LIST]
+
+
+@pytest.mark.parametrize(
+    ("key", "status"),
+    [
+        ("d", "select a task first"),
+        ("w", "select a task first"),
+        ("c", "select a task first"),
+        ("f", "open a task with a followup first"),
+        ("u", "open a task with a blocker first"),
+    ],
+)
+def test_task_keys_in_the_overview_run_nothing_and_say_what_is_missing(key: str, status: str) -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    app = open_app(fake, aoe, spawn)
+    assert app.view.project_open is False
+    app.key(key)
+    assert app.view.status == status
+    assert app.view.prompt is None
+    assert fake.calls == [LIST]
+    assert aoe.calls == []
+    assert spawn.calls == []
+
+
+@pytest.mark.parametrize(
+    ("key", "status"), [("f", "open a task with a followup first"), ("u", "open a task with a blocker first")]
+)
+def test_f_and_u_in_the_project_view_ask_to_open_a_task(key: str, status: str) -> None:
+    fake = FakeTasks()
+    app = start(fake, 2, key)
+    assert app.view.status == status
+    assert app.view.prompt is None
+    assert fake.writes == []
 
 
 def test_r_reloads_the_list() -> None:
@@ -434,9 +525,11 @@ def test_w_after_the_task_changed_status_runs_nothing() -> None:
     assert app.view.prompt is None
 
 
-def test_a_reads_projects_and_cycles_through_them() -> None:
+@pytest.mark.parametrize("level", LEVELS)
+def test_a_reads_projects_and_cycles_through_them(level: str) -> None:
     fake = FakeTasks()
-    app = start(fake, 1, "a")
+    app = reach(fake, level)
+    app.key("a")
     assert fake.calls[-1] == ["projects", "--json"]
     assert app.view.prompt is not None
     assert app.view.prompt_text == "Acme"
@@ -521,6 +614,7 @@ def test_a_failing_reread_before_done_shows_its_error_and_writes_nothing() -> No
     assert app.view.status == "tasks: no such task"
 
 
+@pytest.mark.parametrize("level", LEVELS)
 @pytest.mark.parametrize(
     ("break_list", "expected"),
     [
@@ -532,16 +626,17 @@ def test_a_failing_reread_before_done_shows_its_error_and_writes_nothing() -> No
         (lambda fake: fake.raw.update(list='{"a": 1}'), lambda s: s.startswith("worklog unreadable: ")),
     ],
 )
-def test_a_bad_list_reply_reports_on_the_status_line_and_keeps_the_last_tasks(
-    break_list: Callable[[FakeTasks], object], expected: Callable[[str], bool]
+def test_a_bad_list_reply_reports_on_the_status_line_and_keeps_the_level_and_the_last_tasks(
+    level: str, break_list: Callable[[FakeTasks], object], expected: Callable[[str], bool]
 ) -> None:
     fake = FakeTasks()
-    app = open_app(fake)
+    app = reach(fake, level)
+    before, tasks = app.view, app.tasks
     break_list(fake)
     app.key("r")
     assert expected(app.view.status)
-    app.key("j")
-    assert app.view.selected == 2
+    assert replace(app.view, status="") == before
+    assert app.tasks == tasks
 
 
 @pytest.mark.parametrize(
@@ -678,16 +773,59 @@ def test_a_refuses_when_the_list_cannot_be_read_before_the_duplicate_check() -> 
     assert app.view.status == "tasks: database is locked"
 
 
-def test_closing_a_detail_whose_task_left_the_needs_you_filter_selects_a_visible_row() -> None:
+@pytest.mark.parametrize("level", LEVELS)
+def test_a_refresh_keeps_the_open_level_project_and_selection(level: str) -> None:
     fake = FakeTasks()
-    app = start(fake, 1, "n", "enter")
-    assert app.view.selected == 1
-    fake.tasks[1]["status"] = "ongoing"
+    app = reach(fake, level)
+    if level == "detail":
+        app.key("j")
+    before = app.view
     app.key("r")
-    assert app.view.detail is True
-    app.key("esc")
+    assert app.view == before
+
+
+@pytest.mark.parametrize(
+    "leave",
+    [
+        pytest.param(lambda fake: fake.tasks.pop(1), id="done"),
+        pytest.param(lambda fake: fake.tasks[1].update(project="Zeta"), id="moved"),
+    ],
+)
+def test_a_refresh_selects_the_task_at_the_same_position_when_the_selected_one_left_the_project(
+    leave: Callable[[FakeTasks], object],
+) -> None:
+    fake = FakeTasks()
+    app = start(fake, 1)
+    leave(fake)
+    app.key("r")
+    assert app.view.project_open is True
+    assert app.view.project == "Acme"
+    assert app.view.selected == 2
+
+
+@pytest.mark.parametrize("keys", [(), ("enter",)], ids=["project-view", "detail-view"])
+def test_a_refresh_opens_the_overview_on_the_next_project_when_the_open_one_has_no_tasks_left(
+    keys: tuple[str, ...],
+) -> None:
+    fake = FakeTasks()
+    fake.tasks[7] = make_task(7, "Beta", "todo")
+    app = start(fake, 7, *keys)
+    del fake.tasks[7]
+    app.key("r")
+    assert app.view.project_open is False
     assert app.view.detail is False
-    assert app.view.selected == 4
+    assert app.view.project == "Zeta"
+
+
+def test_a_refresh_closes_the_detail_to_the_project_view_when_its_task_is_gone() -> None:
+    fake = FakeTasks()
+    app = start(fake, 2, "enter")
+    del fake.tasks[2]
+    app.key("r")
+    assert app.view.detail is False
+    assert app.view.project_open is True
+    assert app.view.project == "Acme"
+    assert app.view.selected == 3
 
 
 def test_a_good_reload_after_a_failed_one_shows_the_new_tasks_and_clears_the_error() -> None:
@@ -751,7 +889,7 @@ def add_argv(profile: str, message: str) -> list[str]:
     ]
 
 
-@pytest.mark.parametrize("view", [(), ("enter",)], ids=["list-view", "detail-view"])
+@pytest.mark.parametrize("view", [(), ("enter",)], ids=["project-view", "detail-view"])
 def test_c_opens_the_ask_prompt_for_the_selected_task(view: tuple[str, ...]) -> None:
     app = start(FakeTasks(), 3, *view, "c")
     assert app.view.prompt == "ask about #3: "
@@ -767,21 +905,12 @@ def test_esc_closes_the_ask_prompt_and_runs_nothing() -> None:
     assert spawn.calls == []
 
 
-@pytest.mark.parametrize(
-    ("setup", "keys"),
-    [
-        pytest.param(lambda fake: fake.tasks.clear(), ("c",), id="empty-list"),
-        pytest.param(lambda fake: [fake.tasks.pop(i) for i in (1, 4, 5)], ("n", "c"), id="needs-you-filter-hides-all"),
-    ],
-)
-def test_c_without_a_selected_task_says_so_and_opens_no_prompt(
-    setup: Callable[[FakeTasks], object], keys: tuple[str, ...]
-) -> None:
+def test_c_with_an_empty_list_says_select_a_task_first_and_opens_no_prompt() -> None:
     fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
-    setup(fake)
+    fake.tasks.clear()
     app = open_app(fake, aoe, spawn)
-    press(app, *keys)
-    assert app.view.selected is None
+    app.key("c")
+    assert app.view.project is None
     assert app.view.status == "select a task first"
     assert app.view.prompt is None
     assert aoe.calls == []
