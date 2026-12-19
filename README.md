@@ -48,6 +48,8 @@ Blockers don't count, because they wait on someone else.
 
 `d` and `w` refuse other statuses, because Memento owns `ongoing` and `pending` tasks. Any key but `y` cancels a confirmation.
 
+There is no quit key. Ctrl-C, or stopping the session, restores the terminal and exits.
+
 ## Asking about a task
 
 `c` sends your question to one Claude conversation per aoe profile, named `tasks-<profile>`. The profile is the one `tasks projects` lists for the task's project. The message names the task and tells the session to run `tasks show <id>`, so the session reads the task itself.
@@ -57,8 +59,6 @@ Blockers don't count, because they wait on someone else.
 - A failure of either command shows on the status line at the next refresh.
 
 The plugin never writes to the task.
-
-There is no quit key. Ctrl-C, or stopping the session, restores the terminal and exits.
 
 ## Credit
 

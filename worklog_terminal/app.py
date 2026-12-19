@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -61,6 +61,17 @@ def _unreadable(reason: object) -> str:
     return f"worklog unreadable: {reason}"
 
 
+def _failed(verb: str, profile: str, reason: str) -> str:
+    return f"{verb} tasks-{profile} failed: {reason}"
+
+
+@dataclass(frozen=True)
+class _Spawned:
+    profile: str
+    verb: str
+    child: Child
+
+
 class App:
     def __init__(
         self,
@@ -74,7 +85,8 @@ class App:
         self._now = now
         self._run_aoe = run_aoe
         self._spawn = spawn
-        self._spawned: dict[str, tuple[str, Child]] = {}
+        self._spawned: list[_Spawned] = []
+        self._unseen: list[str] = []
         self._asked: dict[int, str] = {}
         self._tasks: list[Task] = []
         self._handler: Callable[[str], None] | None = None
@@ -108,20 +120,36 @@ class App:
         self._load()
 
     def refresh(self) -> None:
-        self._reap()
+        sent = self._reap()
         if self.view.prompt is None:
             self.reload()
+            if self._read_error:
+                return
+        if self._unseen or sent:
+            self._set(status=self._compose(sent))
+            if self.view.prompt is None:
+                self._unseen.clear()
 
-    def _reap(self) -> None:
-        for profile, (verb, child) in list(self._spawned.items()):
-            code = child.poll()
+    def _reap(self) -> str:
+        sent = ""
+        for spawned in list(self._spawned):
+            code = spawned.child.poll()
             if code is None:
                 continue
-            del self._spawned[profile]
+            self._spawned.remove(spawned)
             if code != 0:
-                self._set(status=f"{verb} tasks-{profile} failed: {child.last_error() or f'exited with {code}'}")
-            elif verb == "sending to":
-                self._set(status=f"sent to tasks-{profile}")
+                reason = spawned.child.last_error() or f"exited with {code}"
+                self._unseen.append(_failed(spawned.verb, spawned.profile, reason))
+            elif spawned.verb == "sending to":
+                sent = f"sent to tasks-{spawned.profile}"
+        return sent
+
+    def _compose(self, status: str) -> str:
+        return " · ".join([*self._unseen, status] if status else self._unseen)
+
+    def _say(self, status: str) -> None:
+        self._set(status=self._compose(status))
+        self._unseen.clear()
 
     def _set(self, **changes: object) -> None:
         self.view = replace(self.view, **changes)  # type: ignore[arg-type]
@@ -405,42 +433,47 @@ class App:
         message = f"About task #{task.id} (run `tasks show {task.id}`): {text.strip() or DEFAULT_QUESTION}"
         found = model.live_session(sessions, profile, f"tasks-{profile}")
         if found is None:
-            self._start("opening", profile, _add_argv(profile, message), f"opening tasks-{profile}")
+            self._start("opening", profile, _add_argv(profile, message))
         else:
             argv = ["aoe", "send", "-p", profile, found, "--", message]
-            self._start("sending to", profile, argv, f"sending to tasks-{profile}")
+            self._start("sending to", profile, argv)
 
     def _still_opening(self, profile: str | None) -> bool:
-        opening = profile is not None and self._spawned.get(profile, ("", None))[0] == "opening"
+        opening = any(s.profile == profile and s.verb == "opening" for s in self._spawned)
         if opening:
-            self._set(status=f"tasks-{profile} is still opening")
+            self._say(f"tasks-{profile} is still opening")
         return opening
 
     def _profile(self, task: Task) -> str | None:
         outcome = self._run(["projects", "--json"])
         if not outcome.ok:
-            self._set(status=outcome.error)
+            self._say(outcome.error)
             return None
         projects = model.parse_projects(outcome.stdout)
         if isinstance(projects, ParseError):
-            self._set(status=_unreadable(projects))
+            self._say(_unreadable(projects))
             return None
         profile = model.profile_of(task, projects)
         if profile is None:
-            self._set(status=f"no aoe profile for {task.project}")
+            self._say(f"no aoe profile for {task.project}")
         return profile
 
     def _sessions(self, profile: str) -> list[Session] | None:
         outcome = self._run_aoe(["list", "--json", "-p", profile])
         if not outcome.ok:
-            self._set(status=outcome.error)
+            self._say(outcome.error)
             return None
         sessions = model.parse_sessions(outcome.stdout)
         if isinstance(sessions, ParseError):
-            self._set(status=f"aoe unreadable: {sessions}")
+            self._say(f"aoe unreadable: {sessions}")
             return None
         return sessions
 
-    def _start(self, verb: str, profile: str, argv: list[str], status: str) -> None:
-        self._spawned[profile] = (verb, self._spawn(argv))
-        self._set(status=status)
+    def _start(self, verb: str, profile: str, argv: list[str]) -> None:
+        try:
+            child = self._spawn(argv)
+        except OSError as error:
+            self._say(_failed(verb, profile, str(error.strerror or error)))
+            return
+        self._spawned.append(_Spawned(profile, verb, child))
+        self._say(f"{verb} tasks-{profile}")

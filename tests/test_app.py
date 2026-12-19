@@ -1,4 +1,5 @@
 import copy
+import itertools
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -179,9 +180,12 @@ class FakeSpawn:
     def __init__(self) -> None:
         self.calls: list[list[str]] = []
         self.children: list[FakeChild] = []
+        self.raises: OSError | None = None
 
     def __call__(self, argv: list[str]) -> FakeChild:
         self.calls.append(list(argv))
+        if self.raises is not None:
+            raise self.raises
         self.children.append(FakeChild())
         return self.children[-1]
 
@@ -799,9 +803,6 @@ def test_enter_sends_to_the_newest_live_session_of_the_profile() -> None:
     assert app.view.status == "sending to tasks-acme"
     assert app.view.prompt is None
     assert fake.writes == []
-    spawn.children[0].code = 0
-    app.refresh()
-    assert app.view.status == "sent to tasks-acme"
 
 
 @pytest.mark.parametrize("prompt_open", [False, True], ids=["prompt-closed", "prompt-open"])
@@ -874,7 +875,8 @@ def test_the_profile_comes_from_the_row_of_the_tasks_project_and_subproject(
     set_profile_rows(fake, 4, subproject)
     ask(fake, aoe, spawn, 4)
     assert aoe.calls == [["list", "--json", "-p", profile]]
-    assert spawn.calls[0][4] == profile
+    argv = spawn.calls[0]
+    assert ("-p", profile) in itertools.pairwise(argv)
 
 
 def drop_profile(fake: FakeTasks) -> None:
@@ -1000,3 +1002,88 @@ def test_a_failing_or_unreadable_read_shows_its_error_and_spawns_nothing(
     assert expected(app.view.status)
     assert spawn.calls == []
     assert fake.writes == []
+
+
+def ask_again(app: App, answer: str = "") -> None:
+    press(app, "c", *answer, "enter")
+
+
+def test_a_failure_that_ended_behind_the_open_prompt_is_not_lost_when_the_next_send_starts() -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    aoe.sessions = [session("s1")]
+    app = ask(fake, aoe, spawn, 1)
+    press(app, "c")
+    spawn.children[0].code = 1
+    spawn.children[0].error = "boom"
+    app.refresh()
+    press(app, *"again", "enter")
+    assert "sending to tasks-acme failed: boom" in app.view.status
+    assert app.view.status.endswith(" · sending to tasks-acme")
+
+
+def test_a_failure_is_shown_once() -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    aoe.sessions = [session("s1")]
+    app = ask(fake, aoe, spawn, 1)
+    press(app, "c")
+    spawn.children[0].code = 1
+    spawn.children[0].error = "boom"
+    app.refresh()
+    press(app, *"again", "enter")
+    spawn.children[1].code = 0
+    app.refresh()
+    assert app.view.status == "sent to tasks-acme"
+
+
+def test_two_children_that_fail_before_one_refresh_are_both_reported() -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    aoe.sessions = [session("s1"), session("z1", profile="zeta")]
+    app = ask(fake, aoe, spawn, 1)
+    press(app, *["j"] * 4)
+    assert app.view.selected == 5
+    ask_again(app)
+    for child, error in zip(spawn.children, ["boom", "bang"], strict=True):
+        child.code = 1
+        child.error = error
+    app.refresh()
+    assert app.view.status == "sending to tasks-acme failed: boom · sending to tasks-zeta failed: bang"
+
+
+def test_a_second_send_to_the_same_profile_keeps_watching_the_first() -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    aoe.sessions = [session("s1")]
+    app = ask(fake, aoe, spawn, 1, "first")
+    ask_again(app, "second")
+    assert len(spawn.children) == 2
+    spawn.children[0].code = 1
+    spawn.children[0].error = "boom"
+    spawn.children[1].code = 0
+    app.refresh()
+    assert "sending to tasks-acme failed: boom" in app.view.status
+
+
+def test_a_profile_is_still_opening_while_an_opening_child_runs_beside_a_send() -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    aoe.sessions = [session("s1")]
+    app = ask(fake, aoe, spawn, 1, "first")
+    aoe.sessions = []
+    ask_again(app, "second")
+    assert spawn.calls[1][:2] == ["aoe", "add"]
+    aoe.sessions = [session("up")]
+    ask_again(app, "third")
+    assert app.view.status == "tasks-acme is still opening"
+    assert len(spawn.calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("live", "verb"),
+    [pytest.param(True, "sending to", id="send"), pytest.param(False, "opening", id="open")],
+)
+def test_a_spawn_that_cannot_start_is_reported_and_leaves_nothing_to_watch(live: bool, verb: str) -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    aoe.sessions = [session("s1")] if live else []
+    spawn.raises = OSError(11, "Resource temporarily unavailable")
+    app = ask(fake, aoe, spawn, 1)
+    assert app.view.status == f"{verb} tasks-acme failed: Resource temporarily unavailable"
+    app.refresh()
+    assert app.view.status == f"{verb} tasks-acme failed: Resource temporarily unavailable"

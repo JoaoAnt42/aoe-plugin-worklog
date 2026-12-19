@@ -1,6 +1,8 @@
 import contextlib
 import os
 import signal
+import sys
+import tempfile
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -168,11 +170,34 @@ def test_spawn_reports_the_exit_code_and_the_last_stderr_line_once_finished(
     assert child.last_error() == error
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="reads the child's descriptors from /proc")
 @pytest.mark.usefixtures("stdin_that_never_closes")
-def test_spawn_gives_the_child_dev_null_for_stdin_and_stdout(tmp_path: Path, started_pids: list[int]) -> None:
+def test_spawn_gives_the_child_dev_null_for_stdin_and_stdout_and_a_file_for_stderr(
+    tmp_path: Path, started_pids: list[int]
+) -> None:
     fds = tmp_path / "fds"
-    body = f"readlink /proc/$$/fd/0 /proc/$$/fd/1 > {fds}\ncat >/dev/null"
+    body = f"readlink /proc/$$/fd/0 /proc/$$/fd/1 /proc/$$/fd/2 > {fds}\ncat >/dev/null"
     child = tasks_cli.spawn(script_argv(tmp_path, body))
     started_pid(tmp_path, started_pids)
     assert finished(child) == 0
-    assert fds.read_text() == "/dev/null\n/dev/null\n"
+    stdin, stdout, stderr = fds.read_text().splitlines()
+    assert (stdin, stdout) == ("/dev/null", "/dev/null")
+    assert stderr != "/dev/null"
+    assert not stderr.startswith("pipe:")
+
+
+def test_spawn_raises_os_error_and_closes_its_stderr_file_when_the_program_cannot_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    files = []
+    real = tempfile.TemporaryFile
+
+    def record() -> object:
+        files.append(real())
+        return files[-1]
+
+    monkeypatch.setattr(tasks_cli.tempfile, "TemporaryFile", record)
+    with pytest.raises(FileNotFoundError):
+        tasks_cli.spawn(["/nonexistent/prog"])
+    assert len(files) == 1
+    assert files[0].closed

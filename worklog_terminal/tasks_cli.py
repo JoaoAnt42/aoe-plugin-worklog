@@ -56,11 +56,15 @@ class Child:
 
 def spawn(argv: list[str]) -> Child:
     stderr = tempfile.TemporaryFile()  # noqa: SIM115
-    process = subprocess.Popen(  # noqa: S603
-        argv,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=stderr,
-        start_new_session=True,
-    )
+    try:
+        process = subprocess.Popen(  # noqa: S603
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=stderr,
+            start_new_session=True,
+        )
+    except OSError:
+        stderr.close()
+        raise
     return Child(process, stderr)
