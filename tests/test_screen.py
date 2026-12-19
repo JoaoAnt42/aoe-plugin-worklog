@@ -8,7 +8,10 @@ from worklog_terminal import model, screen, text
 
 NOW = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
 HOSTILE = "a\x1b[2J\x1b]0;title\x07\x1bPx\x1b\\\x9b5mb\u202ec\r\nd\x00\u200b"
-WORDS = ("acme", "zeta", "todo", "ongoing", "pending", "followup")
+HOSTILE_PROJECT = f"Acme{HOSTILE}"
+HEADING = re.compile(r"^\s*((?:me|blocked|review|running|later) \(\d+\))\s*$")
+BLOCKER = model.Blocker(id=1, who="Ana", what="review", since="2026-12-01")
+LONG = " ".join(f"word{n}" for n in range(30))
 SIZES = (
     (1, 1),
     (3, 1),
@@ -45,14 +48,42 @@ def task_row(rows: list[str], task_id: int) -> str:
 def outline(rows: list[str]) -> list[int | str]:
     out: list[int | str] = []
     for row in rows[1:-1]:
-        match = re.search(r"#(\d+)\b", row)
+        match = re.match(r"^[> ]\s*#(\d+)\b", row)
+        heading = HEADING.match(row)
         if match:
             out.append(int(match[1]))
-            continue
-        low = row.lower()
-        found = sorted((low.find(word), word) for word in WORDS if word in low)
-        out.extend(word for _, word in found)
+        elif heading:
+            out.append(heading[1])
     return out
+
+
+def view_at(level: str, selected: int | None = None, project: str = "Acme", **extra: object) -> model.ViewState:
+    return model.ViewState(
+        project=project,
+        project_open=level != "overview",
+        selected=selected,
+        detail=level == "detail",
+        **extra,  # type: ignore[arg-type]
+    )
+
+
+def bucketed(project: str, first_id: int, **counts: int) -> list[model.Task]:
+    kinds: dict[str, dict[str, object]] = {
+        "me": {"status": "todo"},
+        "blocked": {"blockers": (BLOCKER,)},
+        "review": {"status": "pending"},
+        "running": {},
+        "later": {"status": "followup"},
+    }
+    tasks: list[model.Task] = []
+    for name, fields in kinds.items():
+        for _ in range(counts.get(name, 0)):
+            tasks.append(make_task(first_id + len(tasks), project=project, **fields))
+    return tasks
+
+
+def indent_of(row: str) -> int:
+    return len(row) - len(row.lstrip())
 
 
 def render(
@@ -74,85 +105,161 @@ def test_cells_counts_wide_characters_as_two() -> None:
     assert text.cells("🎉") == 2
 
 
+@pytest.mark.parametrize("level", ["overview", "project", "detail"])
 @pytest.mark.parametrize(
     ("count", "expected"),
     [(0, "nothing needs you"), (1, "1 needs you"), (2, "2 need you")],
 )
-def test_first_row_says_how_many_tasks_need_you(count: int, expected: str) -> None:
+def test_first_row_says_how_many_tasks_need_you_on_every_level(level: str, count: int, expected: str) -> None:
     tasks = [make_task(i, status="todo") for i in range(1, count + 1)]
     tasks.append(make_task(99, status="ongoing"))
-    assert render(tasks)[0].startswith(expected)
+    assert render(tasks, view_at(level, 99))[0].startswith(expected)
 
 
-def test_no_tasks_shows_no_tasks_and_nothing_needs_you() -> None:
-    rows = render([])
+def test_overview_with_no_tasks_says_no_tasks_and_nothing_needs_you() -> None:
+    rows = render([], view_at("overview"))
     assert rows[0].startswith("nothing needs you")
-    assert any("no tasks" in row for row in rows)
+    assert any("no tasks" in row for row in rows[1:-1])
 
 
-def test_tasks_are_grouped_by_project_then_status_in_fixed_order() -> None:
-    statuses = ("todo", "ongoing", "pending", "followup")
-    by_id = {i + 1: make_task(i + 1, project="Acme", status=statuses[i]) for i in range(4)}
-    by_id |= {i + 5: make_task(i + 5, project="Zeta", status=statuses[i]) for i in range(4)}
-    shuffled = [by_id[i] for i in (3, 6, 1, 8, 2, 5, 4, 7)]
-    assert outline(render(shuffled)) == [
-        "acme", "todo", 1, "ongoing", 2, "pending", 3, "followup", 4,
-        "zeta", "todo", 5, "ongoing", 6, "pending", 7, "followup", 8,
-    ]  # fmt: skip
-
-
-def test_rows_show_id_title_and_the_blocked_waiting_and_due_markers() -> None:
-    blocker = model.Blocker(id=3, who="Ana", what="review", since="2026-12-01")
-    due = model.FollowUp(id=5, when="now", what="ping")
-    later = model.FollowUp(id=6, when="2999-01-01", what="check")
-    rows = render(
-        [
-            make_task(1, title="Stuck job", blockers=(blocker,)),
-            make_task(2, title="Parked job", waiting="Ana's reply"),
-            make_task(3, title="Chase job", followups=(due,)),
-            make_task(4, title="Quiet job", followups=(later,)),
-        ]
-    )
-    stuck, parked, chase, quiet = (task_row(rows, i) for i in (1, 2, 3, 4))
-    assert "Stuck job" in stuck
-    assert "blocked" in stuck
-    assert "waiting" not in stuck
-    assert "due" not in stuck
-    assert "waiting" in parked
-    assert "blocked" not in parked
-    assert "due" in chase
-    assert "blocked" not in chase
-    assert not {"blocked", "waiting", "due"} & set(re.findall(r"[a-z]+", quiet))
-
-
-def test_selected_task_row_starts_with_an_arrow_and_the_others_with_a_space() -> None:
-    tasks = [make_task(1), make_task(2), make_task(3, status="todo")]
-    rows = render(tasks, model.ViewState(selected=2))
-    assert task_row(rows, 2).startswith(">")
-    assert task_row(rows, 1).startswith(" ")
-    assert task_row(rows, 3).startswith(" ")
-    assert sum(row.startswith(">") for row in rows) == 1
-
-
-def test_needs_you_only_shows_just_the_tasks_that_are_counted() -> None:
-    due = model.FollowUp(id=5, when="now", what="ping")
-    later = model.FollowUp(id=6, when="2999-01-01", what="check")
-    blocker = model.Blocker(id=3, who="Ana", what="review", since="2026-12-01")
+def test_overview_has_a_header_and_one_aligned_count_row_per_project_sorted_ignoring_case() -> None:
     tasks = [
-        make_task(1, status="todo"),
-        make_task(2, waiting="Ana's reply"),
-        make_task(3, status="followup", followups=(due,)),
-        make_task(4),
-        make_task(5, blockers=(blocker,)),
-        make_task(6, status="followup", followups=(later,)),
+        *bucketed("Zeta", 100, review=1),
+        *bucketed("Acme", 1, me=1, blocked=1, running=12),
+        make_task(50, project="Acme", subproject="web"),
+        *bucketed("beta", 200, blocked=3, later=2),
     ]
-    rows = render(tasks, model.ViewState(needs_you_only=True))
-    assert rows[0].startswith("3 need you")
-    for shown in (1, 2, 3):
-        assert task_row(rows, shown)
-    joined = "\n".join(rows[1:])
-    for hidden in (4, 5, 6):
-        assert not re.search(rf"#{hidden}\b", joined)
+    rows = render(tasks, view_at("overview", project="beta"), cols=80, rows=20)
+    header = rows[1]
+    assert header.split() == ["project", "me", "blocked", "review", "running", "later"]
+    header_ends = [m.end() for m in re.finditer(r"\S+", header)][1:]
+    body = rows[2:5]
+    assert [row[1:].split()[0] for row in body] == ["Acme", "beta", "Zeta"]
+    assert [row[1:].split()[1:] for row in body] == [
+        ["1", "1", "·", "13", "·"],
+        ["·", "3", "·", "·", "2"],
+        ["·", "·", "1", "·", "·"],
+    ]
+    for row in body:
+        assert [m.end() for m in re.finditer(r"\S+", row)][-5:] == header_ends
+    assert [row[0] for row in body] == [" ", ">", " "]
+    assert "web" not in "\n".join(rows)
+
+
+def test_overview_cuts_a_long_project_name_before_any_count() -> None:
+    name = "P" + "x" * 59
+    rows = render(
+        bucketed(name, 1, me=1, blocked=2, review=3, running=4, later=5), view_at("overview", project=name), cols=50
+    )
+    assert rows[1].split() == ["project", "me", "blocked", "review", "running", "later"]
+    tokens = rows[2][1:].split()
+    assert tokens[0].startswith("Pxx")
+    assert tokens[0].endswith("…")
+    assert tokens[1:] == ["1", "2", "3", "4", "5"]
+
+
+def test_project_view_names_the_project_then_lists_each_non_empty_bucket_with_its_task_rows() -> None:
+    tasks = [
+        make_task(2, status="todo", subproject="web", title="Fix login"),
+        make_task(1, status="todo", title="Write spec"),
+        make_task(3, blockers=(BLOCKER,), title="Stuck job"),
+        make_task(5, title="Busy job"),
+        make_task(6, status="followup", title="Parked job"),
+        make_task(7, project="Zeta", title="Elsewhere"),
+    ]
+    rows = render(tasks, view_at("project", 2))
+    assert "Acme" in rows[1]
+    assert outline(rows) == ["me (2)", 1, 2, "blocked (1)", 3, "running (1)", 5, "later (1)", 6]
+    assert task_row(rows, 2)[1:].strip() == "#2 [web] Fix login"
+    assert task_row(rows, 1)[1:].strip() == "#1 Write spec"
+    assert "Elsewhere" not in "\n".join(rows)
+    assert task_row(rows, 2).startswith(">")
+    assert sum(row.startswith(">") for row in rows) == 1
+    assert all(task_row(rows, other).startswith(" ") for other in (1, 3, 5, 6))
+
+
+def test_project_view_cuts_a_long_title_to_one_row() -> None:
+    rows = render([make_task(1, title="x" * 100)], view_at("project", 1), cols=30, rows=10)
+    row = task_row(rows, 1)
+    assert row.rstrip().endswith("…")
+    assert sum("xxxx" in each for each in rows) == 1
+
+
+def test_project_view_writes_blockers_waiting_and_followups_under_the_task_in_that_order() -> None:
+    task = make_task(
+        1,
+        title="Busy job",
+        waiting="the vendor's answer",
+        blockers=(
+            model.Blocker(id=41, who="Ana", what="legal review", since="2026-12-01"),
+            model.Blocker(id=42, who="Bo", what="budget sign-off", since=None),
+        ),
+        followups=(
+            model.FollowUp(id=51, when="now", what="ping the vendor"),
+            model.FollowUp(id=52, when="2999-01-01", what="check the invoice"),
+        ),
+    )
+    rows = render([task, make_task(2, title="Other job")], view_at("project", 2))
+    start = rows.index(task_row(rows, 1))
+    lines = [row.strip() for row in rows[start + 1 : start + 6]]
+    assert lines == [
+        "Ana: legal review · since 2026-12-01",
+        "Bo: budget sign-off · since ?",
+        "waiting: the vendor's answer",
+        "now: ping the vendor [due]",
+        "2999-01-01: check the invoice",
+    ]
+    assert all(indent_of(row) >= rows[start].index("#") for row in rows[start + 1 : start + 6])
+
+
+@pytest.mark.parametrize(
+    ("fields", "line"),
+    [
+        (
+            {"blockers": (model.Blocker(id=1, who="Ana", what=LONG, since="2026-12-01"),)},
+            f"Ana: {LONG} · since 2026-12-01",
+        ),
+        ({"waiting": LONG}, f"waiting: {LONG}"),
+        ({"followups": (model.FollowUp(id=1, when="2999-01-01", what=LONG),)}, f"2999-01-01: {LONG}"),
+    ],
+    ids=["blocker", "waiting", "followup"],
+)
+def test_project_view_wraps_a_long_detail_line_keeping_its_indent(fields: dict, line: str) -> None:
+    rows = render([make_task(1, **fields)], view_at("project", 1), cols=40, rows=30)
+    start = rows.index(task_row(rows, 1))
+    block = []
+    for row in rows[start + 1 : -1]:
+        if not row.strip():
+            break
+        block.append(row)
+    assert len(block) > 1
+    indent = indent_of(block[0])
+    assert indent > 0
+    assert all(indent_of(row) == indent for row in block)
+    assert all(not row[indent:].startswith(" ") for row in block)
+    assert " ".join(row.strip() for row in block) == line
+
+
+def test_project_view_cuts_a_word_wider_than_the_row_at_the_width_and_keeps_every_row_in_bounds() -> None:
+    url = "https://example.com/" + "".join(str(n % 10) for n in range(90))
+    line = f"waiting: see {url} today"
+    rows = render([make_task(1, waiting=f"see {url} today")], view_at("project", 1), cols=40, rows=30)
+    start = rows.index(task_row(rows, 1))
+    block = []
+    for row in rows[start + 1 : -1]:
+        if not row.strip():
+            break
+        block.append(row)
+    indent = indent_of(block[0])
+    width = 40 - indent
+    assert all(text.cells(row) == 40 for row in block)
+    assert all(indent_of(row) == indent for row in block)
+    assert all(not row[indent:].startswith(" ") for row in block)
+    assert "".join(row.replace(" ", "") for row in block) == line.replace(" ", "")
+    pieces = [row.strip() for row in block if "0123" in row or "https" in row]
+    assert len(pieces) > 1
+    assert all(text.cells(piece) == width for piece in pieces[:-1])
+    assert not any("…" in row for row in block)
 
 
 def test_last_row_is_the_status_line() -> None:
@@ -167,13 +274,29 @@ def test_last_row_is_the_prompt_and_its_text_when_a_prompt_is_open() -> None:
     assert "old status" not in rows[-1]
 
 
-@pytest.mark.parametrize("selected", [1, 50, 100])
-def test_long_lists_scroll_to_keep_the_selected_task_on_screen(selected: int) -> None:
-    tasks = [make_task(i) for i in range(1, 101)]
-    rows = render(tasks, model.ViewState(selected=selected), rows=12)
-    assert len(rows) == 12
-    assert task_row(rows, selected).startswith(">")
-    assert sum(row.startswith(">") for row in rows) == 1
+@pytest.mark.parametrize(
+    ("selected", "details", "rows"),
+    [(1, 0, 12), (50, 0, 12), (100, 0, 12), (1, 2, 12), (50, 2, 12), (100, 2, 12), (50, 12, 8), (50, 8, 12)],
+)
+def test_long_project_view_scrolls_to_keep_the_selected_task_and_its_detail_on_screen(
+    selected: int, details: int, rows: int
+) -> None:
+    tasks = [
+        make_task(
+            i,
+            blockers=tuple(
+                model.Blocker(id=n, who="Ana", what=f"<t{i}b{n}>", since="2026-12-01") for n in range(details)
+            ),
+        )
+        for i in range(1, 101)
+    ]
+    got = render(tasks, view_at("project", selected), rows=rows)
+    assert len(got) == rows
+    assert task_row(got, selected).startswith(">")
+    assert sum(row.startswith(">") for row in got) == 1
+    if details + 1 <= rows - 3:
+        joined = "\n".join(got)
+        assert all(f"<t{selected}b{n}>" in joined for n in range(details))
 
 
 def detail_task() -> model.Task:
@@ -198,7 +321,7 @@ def detail_task() -> model.Task:
 
 
 def detail_rows(index: int = 0) -> list[str]:
-    view = model.ViewState(selected=7, detail=True, detail_index=index)
+    view = view_at("detail", 7, detail_index=index)
     return render([detail_task(), make_task(8, title="Other job")], view, cols=120)
 
 
@@ -258,7 +381,8 @@ def hostile_tasks() -> list[model.Task]:
     return [
         make_task(
             1,
-            project=f"Acme{HOSTILE}",
+            project=HOSTILE_PROJECT,
+            subproject=HOSTILE,
             title=f"{HOSTILE} {wide}",
             waiting=HOSTILE,
             plan=f"/plans/{HOSTILE}.md",
@@ -273,10 +397,13 @@ def hostile_tasks() -> list[model.Task]:
 def views() -> list[model.ViewState]:
     return [
         model.ViewState(),
-        model.ViewState(selected=1, needs_you_only=True),
-        model.ViewState(selected=1, detail=True, detail_index=0),
-        model.ViewState(selected=1, detail=True, detail_index=1),
-        model.ViewState(prompt="waiting: ", prompt_text=wide_text()),
+        view_at("overview", project=HOSTILE_PROJECT),
+        view_at("overview"),
+        view_at("project", 1, project=HOSTILE_PROJECT),
+        view_at("project", 4),
+        view_at("detail", 1, project=HOSTILE_PROJECT),
+        view_at("detail", 1, project=HOSTILE_PROJECT, detail_index=1),
+        view_at("project", 1, project=HOSTILE_PROJECT, prompt="waiting: ", prompt_text=wide_text()),
     ]
 
 
@@ -307,7 +434,7 @@ def test_no_frame_row_carries_a_control_sequence_or_control_character() -> None:
 def test_a_long_link_wraps_across_rows_so_the_whole_url_stays_on_screen() -> None:
     url = "https://example.com/" + "".join(str(n % 10) for n in range(180))
     task = make_task(7, links=(model.Link(url=url, label=None),), blockers=(model.Blocker(1, "Ana", "x", None),))
-    rows = render([task], model.ViewState(selected=7, detail=True), cols=60)
+    rows = render([task], view_at("detail", 7), cols=60)
     assert all(text.cells(row) == 60 for row in rows)
     assert "link: " + url in "".join(row.rstrip() for row in rows)
     assert not any("…" in row for row in rows)
@@ -318,3 +445,12 @@ def test_wrap_cuts_by_cells_and_never_loops_on_a_char_wider_than_the_width() -> 
     assert text.wrap("漢字🎉", 4) == ["漢字", "🎉"]
     assert "".join(text.wrap("漢字", 1)) == "漢字"
     assert text.wrap("", 5) == [""]
+
+
+def test_wrap_breaks_at_word_boundaries_and_drops_the_space_it_broke_on() -> None:
+    assert text.wrap("aaa bbb ccc", 7) == ["aaa bbb", "ccc"]
+    assert text.wrap("aaa bbb", 3) == ["aaa", "bbb"]
+    assert text.wrap("aaa bbb ccc ddd", 8) == ["aaa bbb", "ccc ddd"]
+    assert text.wrap("aaa bbb", 7) == ["aaa bbb"]
+    assert text.wrap("aaaaa  bbbb", 5) == ["aaaaa", "bbbb"]
+    assert text.wrap(text.clean("aaaa bbb.\tccc ddd eee"), 10) == ["aaaa bbb.", "ccc ddd", "eee"]

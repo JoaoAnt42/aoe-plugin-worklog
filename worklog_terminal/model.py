@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 from worklog_terminal.text import clean
 
-STATUS_ORDER = ("todo", "ongoing", "pending", "followup")
+BUCKETS = ("me", "blocked", "review", "running", "later")
 
 
 class ParseError:
@@ -244,7 +244,8 @@ class ViewState:
     prompt: str | None = None
     prompt_text: str = ""
     status: str = ""
-    needs_you_only: bool = False
+    project: str | None = None
+    project_open: bool = False
 
 
 def project_label(task: Task) -> str:
@@ -252,10 +253,48 @@ def project_label(task: Task) -> str:
     return f"{project}/{clean(task.subproject)}" if task.subproject else project
 
 
-def _status_rank(status: str) -> tuple[int, str]:
-    return (STATUS_ORDER.index(status), "") if status in STATUS_ORDER else (len(STATUS_ORDER), status)
+def bucket(task: Task, now: datetime) -> str:
+    if needs_you(task, now):
+        return "me"
+    if task.blockers:
+        return "blocked"
+    return {"pending": "review", "ongoing": "running"}.get(task.status, "later")
 
 
-def ordered(view: ViewState, tasks: list[Task], now: datetime) -> list[Task]:
-    shown = [task for task in tasks if needs_you(task, now)] if view.needs_you_only else tasks
-    return sorted(shown, key=lambda t: (project_label(t).casefold(), _status_rank(t.status), t.id))
+def _followup_rank(followup: FollowUp) -> tuple[int, str]:
+    when = followup.when.strip()
+    if when.lower().startswith("now"):
+        return (0, "")
+    if re.match(r"\d{4}-\d{2}-\d{2}", when):
+        return (1, when[:10])
+    return (2, "")
+
+
+def _by_followup(task: Task) -> tuple[tuple[int, str], int]:
+    best = min((_followup_rank(f) for f in task.followups), default=(3, ""))
+    return (best, task.id)
+
+
+def _by_oldest_blocker(task: Task) -> tuple[bool, str, int]:
+    dated = [b.since for b in task.blockers if b.since]
+    return (not dated, min(dated, default=""), task.id)
+
+
+def _order(name: str, tasks: list[Task]) -> list[Task]:
+    if name == "blocked":
+        return sorted(tasks, key=_by_oldest_blocker)
+    if name in ("me", "later"):
+        return sorted(tasks, key=_by_followup)
+    return sorted(tasks, key=lambda t: t.id)
+
+
+def grouped(tasks: list[Task], now: datetime) -> dict[str, dict[str, list[Task]]]:
+    groups: dict[str, dict[str, list[Task]]] = {
+        project: {name: [] for name in BUCKETS}
+        for project in sorted({t.project for t in tasks}, key=lambda p: (p.casefold(), p))
+    }
+    for task in tasks:
+        groups[task.project][bucket(task, now)].append(task)
+    return {
+        project: {name: _order(name, found) for name, found in buckets.items()} for project, buckets in groups.items()
+    }

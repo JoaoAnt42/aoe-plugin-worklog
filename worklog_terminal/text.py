@@ -53,11 +53,16 @@ def wrap(text: str, width: int) -> list[str]:
     if width <= 0:
         return [text]
     rows = []
-    while cells(text) > width:
-        cut = max(head(text, width), 1)
+    while (fits := head(text, width)) < len(text):
+        space = text.rfind(" ", 1, fits + 1)
+        if space > 0 and text[:space].strip(" "):
+            rows.append(text[:space].rstrip(" "))
+            text = text[space:].lstrip(" ")
+            continue
+        cut = max(fits, 1)
         rows.append(text[:cut])
         text = text[cut:]
-    return [*rows, text]
+    return [*rows, text] if text or not rows else rows
 
 
 def pad(text: str, width: int) -> str:

@@ -169,7 +169,7 @@ def test_manifest_command_shows_a_first_row_the_pane_rule_matches_when_something
     folder: str,
 ) -> None:
     with running(tmp_path, folder, ONE_NEEDS_YOU) as program:
-        out = program.until(TODO_TITLE.encode())
+        out = program.until(b"Acme")
     first = first_row_of_last_frame(out)
     assert first.startswith("1 needs you")
     assert re.search(agent_integration()["detection"]["pane"][0]["regex"], first)
@@ -181,7 +181,7 @@ def test_manifest_command_shows_nothing_needs_you_which_the_pane_rule_misses(
     folder: str,
 ) -> None:
     with running(tmp_path, folder, NOTHING_NEEDS_YOU) as program:
-        out = program.until(ONGOING_TITLE.encode())
+        out = program.until(b"Acme")
     first = first_row_of_last_frame(out)
     assert first.startswith("nothing needs you")
     assert not re.search(agent_integration()["detection"]["pane"][0]["regex"], first)
@@ -190,7 +190,7 @@ def test_manifest_command_shows_nothing_needs_you_which_the_pane_rule_misses(
 @pytest.mark.parametrize("how", ["SIGTERM", "SIGHUP", "ctrl-c"])
 def test_terminal_is_restored_when_the_program_is_stopped(tmp_path: Path, how: str) -> None:
     with running(tmp_path, CONFIG_FOLDERS[0], ONE_NEEDS_YOU) as program:
-        program.until(TODO_TITLE.encode())
+        program.until(b"Acme")
         senders = {
             "SIGTERM": lambda: os.killpg(program.pid, signal.SIGTERM),
             "SIGHUP": lambda: os.killpg(program.pid, signal.SIGHUP),
@@ -203,7 +203,7 @@ def test_terminal_is_restored_when_the_program_is_stopped(tmp_path: Path, how: s
 
 def test_r_key_rereads_the_list_without_waiting_for_the_refresh(tmp_path: Path) -> None:
     with running(tmp_path, CONFIG_FOLDERS[0], ONE_NEEDS_YOU) as program:
-        program.until(TODO_TITLE.encode())
+        program.until(b"Acme")
         before = program.list_calls()
         assert before >= 1
         os.write(program.fd, b"r")
@@ -212,7 +212,7 @@ def test_r_key_rereads_the_list_without_waiting_for_the_refresh(tmp_path: Path) 
 
 def test_list_is_reread_about_every_five_seconds_with_no_keys(tmp_path: Path) -> None:
     with running(tmp_path, CONFIG_FOLDERS[0], ONE_NEEDS_YOU) as program:
-        program.until(TODO_TITLE.encode())
+        program.until(b"Acme")
         before = program.list_calls()
         assert before >= 1
         waited = program.until_calls(before + 1, seconds=7)
@@ -221,7 +221,7 @@ def test_list_is_reread_about_every_five_seconds_with_no_keys(tmp_path: Path) ->
 
 def test_keys_typed_while_a_tasks_call_runs_are_discarded(tmp_path: Path) -> None:
     with running(tmp_path, CONFIG_FOLDERS[0], ONE_NEEDS_YOU) as program:
-        program.until(TODO_TITLE.encode())
+        program.until(b"Acme")
         before = program.list_calls()
         (tmp_path / SLOW_MARKER).touch()
         os.write(program.fd, b"r")
@@ -234,7 +234,7 @@ def test_keys_typed_while_a_tasks_call_runs_are_discarded(tmp_path: Path) -> Non
 
 def test_the_frame_is_redrawn_at_the_new_size_after_a_resize(tmp_path: Path) -> None:
     with running(tmp_path, CONFIG_FOLDERS[0], ONE_NEEDS_YOU) as program:
-        program.until(TODO_TITLE.encode())
+        program.until(b"Acme")
         termios.tcsetwinsize(program.fd, (30, 100))
         os.kill(program.pid, signal.SIGWINCH)
         frame = program.until_frame(30, 100)
@@ -243,6 +243,8 @@ def test_the_frame_is_redrawn_at_the_new_size_after_a_resize(tmp_path: Path) -> 
 
 def test_a_lone_esc_closes_the_detail_without_waiting_for_another_key(tmp_path: Path) -> None:
     with running(tmp_path, CONFIG_FOLDERS[0], ONE_NEEDS_YOU) as program:
+        program.until(b"Acme")
+        os.write(program.fd, b"\r")
         program.until(TODO_TITLE.encode())
         os.write(program.fd, b"\r")
         program.until(b"Acme  todo")
