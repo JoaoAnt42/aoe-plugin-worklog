@@ -181,12 +181,142 @@ def test_parse_projects_keeps_the_empty_subproject() -> None:
         pytest.param(json.dumps([{"subproject": ""}]), "project", id="missing-project"),
         pytest.param(json.dumps([{"project": 1, "subproject": ""}]), "project", id="project-is-a-number"),
         pytest.param(json.dumps([{"project": "A", "subproject": 5}]), "subproject", id="subproject-is-a-number"),
+        pytest.param(
+            json.dumps([{"project": "A", "subproject": "", "profile": 5}]), "profile", id="profile-is-a-number"
+        ),
     ],
 )
 def test_parse_projects_returns_a_parse_error_with_a_reason(raw: str, reason: str) -> None:
     result = model.parse_projects(raw)
     assert isinstance(result, model.ParseError)
     assert reason in str(result).lower()
+
+
+def test_parse_projects_reads_the_profile_and_treats_missing_or_null_as_empty() -> None:
+    raw = json.dumps(
+        [
+            {"project": "Acme", "subproject": "", "profile": "acme"},
+            {"project": "Acme", "subproject": "web", "profile": ""},
+            {"project": "Zeta", "subproject": ""},
+            {"project": "Zeta", "subproject": "api", "profile": None},
+        ]
+    )
+    parsed = model.parse_projects(raw)
+    assert isinstance(parsed, list)
+    assert [p.profile for p in parsed] == ["acme", "", "", ""]
+
+
+def profile_rows() -> list:
+    return [
+        model.Project(project="Acme", subproject="", profile="acme"),
+        model.Project(project="Acme", subproject="web", profile="acme-web"),
+        model.Project(project="Acme", subproject="bare", profile=""),
+        model.Project(project="Zeta", subproject="", profile=""),
+        model.Project(project="Solo", subproject="part", profile="solo"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("project", "subproject", "expected"),
+    [
+        pytest.param("Acme", "web", "acme-web", id="exact-subproject-row"),
+        pytest.param("Acme", None, "acme", id="no-subproject-matches-the-empty-row"),
+        pytest.param("Acme", "api", "acme", id="unknown-subproject-falls-back-to-the-project-row"),
+        pytest.param("Acme", "bare", None, id="exact-row-with-an-empty-profile-does-not-fall-back"),
+        pytest.param("Zeta", None, None, id="empty-profile"),
+        pytest.param("Solo", None, None, id="project-with-no-empty-row"),
+        pytest.param("Nowhere", None, None, id="project-with-no-row"),
+    ],
+)
+def test_profile_of_picks_the_subproject_row_then_the_project_row(
+    project: str, subproject: str | None, expected: str | None
+) -> None:
+    task = parse_one(project=project, subproject=subproject)
+    assert model.profile_of(task, profile_rows()) == expected
+
+
+def session_json(**overrides: object) -> dict:
+    session = {
+        "id": "s1",
+        "title": "tasks-acme",
+        "state": "live",
+        "profile": "acme",
+        "created_at": "2026-12-18T09:00:00Z",
+        "tool": "claude",
+    }
+    session.update(overrides)
+    return session
+
+
+def parse_sessions_of(*sessions: dict) -> list:
+    parsed = model.parse_sessions(json.dumps(list(sessions)))
+    assert isinstance(parsed, list)
+    return parsed
+
+
+def test_parse_sessions_reads_the_five_fields_and_ignores_the_rest() -> None:
+    parsed = parse_sessions_of(session_json(), session_json(id="s2", state="archived", profile="zeta"))
+    assert parsed == [
+        model.Session("s1", "tasks-acme", "live", "acme", "2026-12-18T09:00:00Z"),
+        model.Session("s2", "tasks-acme", "archived", "zeta", "2026-12-18T09:00:00Z"),
+    ]
+
+
+def test_parse_sessions_empty_list_is_no_sessions() -> None:
+    assert model.parse_sessions("[]") == []
+
+
+SESSION_FIELDS = ("id", "title", "state", "profile", "created_at")
+
+
+def session_without(key: str) -> dict:
+    session = session_json()
+    del session[key]
+    return session
+
+
+MALFORMED_SESSIONS = [
+    pytest.param("nope", "json", id="not-json"),
+    pytest.param("{}", "list", id="not-a-list"),
+    pytest.param("[1]", "object", id="entry-is-not-an-object"),
+    *[pytest.param(json.dumps([session_without(key)]), key, id=f"missing-{key}") for key in SESSION_FIELDS],
+    *[pytest.param(json.dumps([session_json(**{key: 5})]), key, id=f"{key}-is-a-number") for key in SESSION_FIELDS],
+]
+
+
+@pytest.mark.parametrize(("raw", "reason"), MALFORMED_SESSIONS)
+def test_parse_sessions_returns_a_parse_error_with_a_reason(raw: str, reason: str) -> None:
+    result = model.parse_sessions(raw)
+    assert isinstance(result, model.ParseError)
+    assert reason in str(result).lower()
+
+
+@pytest.mark.parametrize(
+    "others",
+    [
+        pytest.param([], id="no-sessions"),
+        pytest.param([session_json(profile="zeta")], id="another-profile"),
+        pytest.param([session_json(state="archived")], id="not-live"),
+        pytest.param([session_json(title="followups-acme")], id="another-title"),
+    ],
+)
+def test_live_session_is_none_without_a_live_session_of_that_profile_and_title(others: list[dict]) -> None:
+    assert model.live_session(parse_sessions_of(*others), "acme", "tasks-acme") is None
+
+
+@pytest.mark.parametrize(
+    ("older", "newer"),
+    [
+        pytest.param("2026-12-18T09:00:00Z", "2026-12-18T09:00:00.500000Z", id="fractional-seconds-sort-before-z"),
+        pytest.param("2026-12-18T10:00:00+05:00", "2026-12-18T08:00:00Z", id="offset-hides-an-earlier-utc-time"),
+    ],
+)
+def test_live_session_picks_the_newest_by_parsed_time_whatever_the_order(older: str, newer: str) -> None:
+    old = session_json(id="old", created_at=older)
+    new = session_json(id="new", created_at=newer)
+    noise = [session_json(id="other", profile="zeta", created_at="2026-12-19T00:00:00Z")]
+    assert model.live_session(parse_sessions_of(old, new, *noise), "acme", "tasks-acme") == "new"
+    assert model.live_session(parse_sessions_of(*noise, new, old), "acme", "tasks-acme") == "new"
 
 
 DUE_CASES = [
