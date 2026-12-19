@@ -104,7 +104,7 @@ class App:
         self._read_error = ""
         task = self._selected_task()
         if self.view.detail and task is not None:
-            self._set(detail_index=self._clamped_index(self.view.detail_index))
+            self._set(detail_index=self._clamped_index(task, self.view.detail_index))
             return
         self._set(detail=False)
         self._reselect(position)
@@ -121,14 +121,14 @@ class App:
     def _selected_task(self) -> Task | None:
         return next((task for task in self._tasks if task.id == self.view.selected), None)
 
-    def _clamped_index(self, index: int) -> int:
-        task = self._selected_task()
+    @staticmethod
+    def _clamped_index(task: Task | None, index: int) -> int:
         last = max(len(_entries(task)) - 1, 0) if task else 0
         return min(max(index, 0), last)
 
     def _move(self, delta: int) -> None:
         if self.view.detail:
-            self._set(detail_index=self._clamped_index(self.view.detail_index + delta))
+            self._set(detail_index=self._clamped_index(self._selected_task(), self.view.detail_index + delta))
             return
         ids = self._ids()
         if ids:
@@ -261,20 +261,20 @@ class App:
         picked = self._picked("followup")
         if picked is not None:
             task, followup_id = picked
-            self._confirm_follow_done(task, followup_id, deletes=_deletes(task))
+            self._confirm_follow_done(task, followup_id)
 
-    def _confirm_follow_done(self, task: Task, followup_id: int, *, deletes: bool) -> None:
-        label = f"follow-done #{followup_id}? y/n" + (" (deletes the task)" if deletes else "")
-        self._confirm(label, lambda: self._follow_done(task, followup_id, deletes=deletes))
+    def _confirm_follow_done(self, task: Task, followup_id: int) -> None:
+        label = f"follow-done #{followup_id}? y/n" + (" (deletes the task)" if _deletes(task) else "")
+        self._confirm(label, lambda: self._follow_done(task, followup_id))
 
-    def _follow_done(self, task: Task, followup_id: int, *, deletes: bool) -> None:
+    def _follow_done(self, task: Task, followup_id: int) -> None:
         current = self._reread(task)
         if current is None:
             return
         if followup_id not in (f.id for f in current.followups):
             self._changed(task.id)
-        elif _deletes(current) != deletes:
-            self._confirm_follow_done(current, followup_id, deletes=_deletes(current))
+        elif _deletes(current) != _deletes(task):
+            self._confirm_follow_done(current, followup_id)
         elif self._write(["follow-done", str(followup_id)]):
             self._finish(task.id)
 

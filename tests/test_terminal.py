@@ -87,7 +87,7 @@ class Program:
             if select.select([self.fd], [], [], 0.2)[0]:
                 out += os.read(self.fd, 65536)
             if b"\x1b[H" in out:
-                frame = SGR.sub("", out.decode(errors="replace").rsplit("\x1b[H", 1)[1]).split("\r\n")
+                frame = last_frame_rows(out)
                 if len(frame) == rows and all(len(row) == cols for row in frame):
                     return frame
         pytest.fail(f"never saw a {rows}x{cols} frame; got {out!r}")
@@ -155,9 +155,12 @@ def running(tmp: Path, folder: str, reply: list[dict]) -> Iterator[Program]:
         os.close(fd)
 
 
+def last_frame_rows(out: bytes) -> list[str]:
+    return SGR.sub("", out.decode(errors="replace").rsplit("\x1b[H", 1)[1]).split("\r\n")
+
+
 def first_row_of_last_frame(out: bytes) -> str:
-    last_frame = out.decode().rsplit("\x1b[H", 1)[1]
-    return SGR.sub("", last_frame).split("\r\n")[0]
+    return last_frame_rows(out)[0]
 
 
 @pytest.mark.parametrize("folder", CONFIG_FOLDERS)
