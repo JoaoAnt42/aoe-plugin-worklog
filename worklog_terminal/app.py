@@ -36,7 +36,10 @@ def _deletes(task: Task) -> bool:
 
 
 def _add_argv(profile: str, message: str) -> list[str]:
-    intro = f"This is Joao's conversation about the tasks in his worklog, aoe profile {profile}."
+    intro = (
+        f"This is Joao's conversation about the tasks in his worklog, aoe profile {profile}. "
+        "Ask him before you change the worklog."
+    )
     return [
         "aoe",
         "add",
@@ -117,6 +120,8 @@ class App:
             del self._spawned[profile]
             if code != 0:
                 self._set(status=f"{verb} tasks-{profile} failed: {child.last_error() or f'exited with {code}'}")
+            elif verb == "sending to":
+                self._set(status=f"sent to tasks-{profile}")
 
     def _set(self, **changes: object) -> None:
         self.view = replace(self.view, **changes)  # type: ignore[arg-type]
@@ -403,7 +408,7 @@ class App:
             self._start("opening", profile, _add_argv(profile, message), f"opening tasks-{profile}")
         else:
             argv = ["aoe", "send", "-p", profile, found, "--", message]
-            self._start("sending to", profile, argv, f"sent to tasks-{profile}")
+            self._start("sending to", profile, argv, f"sending to tasks-{profile}")
 
     def _still_opening(self, profile: str | None) -> bool:
         opening = profile is not None and self._spawned.get(profile, ("", None))[0] == "opening"
