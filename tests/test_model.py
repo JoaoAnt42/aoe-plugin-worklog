@@ -475,3 +475,142 @@ def test_parse_task_reads_one_task_object() -> None:
 @pytest.mark.parametrize("raw", ["{not json", "[]", json.dumps({"id": "7"})])
 def test_parse_task_returns_a_parse_error_for_anything_else(raw: str) -> None:
     assert isinstance(model.parse_task(raw), model.ParseError)
+
+
+def make_task(task_id: int, **overrides: object) -> model.Task:
+    fields: dict[str, object] = {
+        "id": task_id,
+        "project": "Acme",
+        "subproject": None,
+        "status": "ongoing",
+        "title": f"Job {task_id}",
+        "waiting": None,
+        "plan": None,
+        "links": (),
+        "blockers": (),
+        "followups": (),
+    }
+    fields.update(overrides)
+    return model.Task(**fields)  # type: ignore[arg-type]
+
+
+def followups_of(*whens: str) -> tuple[model.FollowUp, ...]:
+    return tuple(model.FollowUp(id=i, when=when, what="x") for i, when in enumerate(whens, start=1))
+
+
+def blockers_of(*sinces: str | None) -> tuple[model.Blocker, ...]:
+    return tuple(model.Blocker(id=i, who="Ana", what="x", since=since) for i, since in enumerate(sinces, start=1))
+
+
+def ids_in(tasks: list[model.Task]) -> list[int]:
+    return [task.id for task in tasks]
+
+
+def test_buckets_are_listed_in_display_order() -> None:
+    assert model.BUCKETS == ("me", "blocked", "review", "running", "later")
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        pytest.param({"status": "todo"}, "me", id="todo"),
+        pytest.param({"waiting": "Joao"}, "me", id="waiting"),
+        pytest.param({"followups": followups_of("Now")}, "me", id="due-followup"),
+        pytest.param({"status": "todo", "blockers": blockers_of("2026-12-01")}, "me", id="todo-beats-blocker"),
+        pytest.param({"waiting": "Joao", "blockers": blockers_of(None)}, "me", id="waiting-beats-blocker"),
+        pytest.param({"followups": followups_of("now"), "blockers": blockers_of(None)}, "me", id="due-beats-blocker"),
+        pytest.param({"status": "pending", "waiting": "Joao"}, "me", id="waiting-beats-review"),
+        pytest.param({"blockers": blockers_of("2026-12-01")}, "blocked", id="blocker"),
+        pytest.param({"status": "pending", "blockers": blockers_of(None)}, "blocked", id="blocker-beats-review"),
+        pytest.param({"blockers": blockers_of(None), "followups": followups_of("2026-12-30")}, "blocked", id="future"),
+        pytest.param({"status": "pending"}, "review", id="pending"),
+        pytest.param({"status": "pending", "followups": followups_of("After PR")}, "review", id="pending-not-due"),
+        pytest.param({"status": "ongoing"}, "running", id="ongoing"),
+        pytest.param({"status": "ongoing", "followups": followups_of("2026-12-30")}, "running", id="ongoing-future"),
+        pytest.param({"status": "followup", "followups": followups_of("After PR")}, "later", id="followup-not-due"),
+        pytest.param({"status": "done"}, "later", id="other-status"),
+    ],
+)
+def test_bucket_takes_the_first_match(overrides: dict, expected: str) -> None:
+    assert model.bucket(make_task(1, **overrides), NOON) == expected
+
+
+def test_grouped_me_counts_sum_to_count() -> None:
+    tasks = [
+        make_task(1, project="Acme", status="todo"),
+        make_task(2, project="Zed", waiting="Joao", blockers=blockers_of(None)),
+        make_task(3, project="Zed", subproject="web", followups=followups_of("Now")),
+        make_task(4, project="Acme", status="pending"),
+        make_task(5, project="Acme", blockers=blockers_of("2026-12-01")),
+        make_task(6, project="Zed", status="done"),
+    ]
+    groups = model.grouped(tasks, NOON)
+    assert sum(len(by_bucket["me"]) for by_bucket in groups.values()) == model.count(tasks, NOON) == 3
+    assert sorted(t.id for by_bucket in groups.values() for ts in by_bucket.values() for t in ts) == [1, 2, 3, 4, 5, 6]
+
+
+def test_grouped_sorts_projects_ignoring_case_and_subproject_with_every_bucket() -> None:
+    tasks = [
+        make_task(1, project="Zed"),
+        make_task(2, project="VdA", subproject="KM Search"),
+        make_task(3, project="alpha", status="pending"),
+        make_task(4, project="VdA"),
+    ]
+    groups = model.grouped(tasks, NOON)
+    assert list(groups) == ["alpha", "VdA", "Zed"]
+    assert all(list(by_bucket) == list(model.BUCKETS) for by_bucket in groups.values())
+    assert ids_in(groups["VdA"]["running"]) == [2, 4]
+    assert ids_in(groups["alpha"]["review"]) == [3]
+    assert groups["alpha"]["me"] == groups["alpha"]["blocked"] == groups["alpha"]["running"] == []
+
+
+def test_grouped_sorts_blocked_by_oldest_blocker_with_undated_last_then_id() -> None:
+    tasks = [
+        make_task(5, blockers=blockers_of(None)),
+        make_task(4, blockers=blockers_of(None, "2026-12-07")),
+        make_task(3, blockers=blockers_of("2026-12-09", "2026-12-01")),
+        make_task(2, blockers=blockers_of("2026-12-05")),
+        make_task(1, blockers=blockers_of(None)),
+    ]
+    assert ids_in(model.grouped(tasks, NOON)["Acme"]["blocked"]) == [3, 2, 4, 1, 5]
+
+
+def test_grouped_sorts_me_by_best_followup_then_id() -> None:
+    tasks = [
+        make_task(1, status="todo"),
+        make_task(2, status="todo", followups=followups_of("After PR #1")),
+        make_task(3, status="todo", followups=followups_of("2026-12-10 after 09:00 UTC")),
+        make_task(9, status="todo", followups=followups_of("NOW")),
+        make_task(5, status="todo", followups=followups_of("2026-12-05")),
+        make_task(6, status="todo", followups=followups_of("After PR #2", "2026-12-07", "2026-12-12")),
+        make_task(4, status="todo", followups=followups_of("2026-12-02", "Now")),
+        make_task(8, status="todo"),
+    ]
+    assert ids_in(model.grouped(tasks, NOON)["Acme"]["me"]) == [4, 9, 5, 6, 3, 2, 1, 8]
+
+
+def test_grouped_sorts_later_by_best_followup_then_id() -> None:
+    tasks = [
+        make_task(1, status="done"),
+        make_task(2, status="followup", followups=followups_of("After PR #1")),
+        make_task(3, status="followup", followups=followups_of("2026-12-30")),
+        make_task(4, status="followup", followups=followups_of("After PR #2", "2026-12-25")),
+    ]
+    assert ids_in(model.grouped(tasks, NOON)["Acme"]["later"]) == [4, 3, 2, 1]
+
+
+@pytest.mark.parametrize(
+    ("status", "name"),
+    [pytest.param("pending", "review", id="review"), pytest.param("ongoing", "running", id="running")],
+)
+def test_grouped_sorts_review_and_running_by_id(status: str, name: str) -> None:
+    tasks = [make_task(9, status=status), make_task(2, status=status), make_task(5, status=status)]
+    assert ids_in(model.grouped(tasks, NOON)["Acme"][name]) == [2, 5, 9]
+
+
+def test_view_state_tracks_the_open_project_and_drops_the_needs_you_filter() -> None:
+    view = model.ViewState()
+    assert (view.project, view.project_open) == (None, False)
+    assert not hasattr(view, "needs_you_only")
+    opened = model.ViewState(project="VdA", project_open=True)
+    assert (opened.project, opened.project_open) == ("VdA", True)
