@@ -1,6 +1,6 @@
 id = "io.github.joaoant42.worklog"
 name = "Worklog"
-version = "0.1.0"
+version = "0.2.0"
 api_version = 43
 aoe_version = ">=1.29.0, <2.0.0"
 description = "A terminal view of your tasks worklog as an aoe session. Lists the tasks, acts on them with keys, and reads waiting while something needs you."
