@@ -276,7 +276,7 @@ def test_last_row_is_the_prompt_and_its_text_when_a_prompt_is_open() -> None:
 
 @pytest.mark.parametrize(
     ("selected", "details", "rows"),
-    [(1, 0, 12), (50, 0, 12), (100, 0, 12), (1, 2, 12), (50, 2, 12), (100, 2, 12), (50, 12, 8)],
+    [(1, 0, 12), (50, 0, 12), (100, 0, 12), (1, 2, 12), (50, 2, 12), (100, 2, 12), (50, 12, 8), (50, 8, 12)],
 )
 def test_long_project_view_scrolls_to_keep_the_selected_task_and_its_detail_on_screen(
     selected: int, details: int, rows: int
@@ -294,7 +294,7 @@ def test_long_project_view_scrolls_to_keep_the_selected_task_and_its_detail_on_s
     assert len(got) == rows
     assert task_row(got, selected).startswith(">")
     assert sum(row.startswith(">") for row in got) == 1
-    if details + 1 <= rows - 2:
+    if details + 1 <= rows - 3:
         joined = "\n".join(got)
         assert all(f"<t{selected}b{n}>" in joined for n in range(details))
 
@@ -452,3 +452,5 @@ def test_wrap_breaks_at_word_boundaries_and_drops_the_space_it_broke_on() -> Non
     assert text.wrap("aaa bbb", 3) == ["aaa", "bbb"]
     assert text.wrap("aaa bbb ccc ddd", 8) == ["aaa bbb", "ccc ddd"]
     assert text.wrap("aaa bbb", 7) == ["aaa bbb"]
+    assert text.wrap("aaaaa  bbbb", 5) == ["aaaaa", "bbbb"]
+    assert text.wrap(text.clean("aaaa bbb.\tccc ddd eee"), 10) == ["aaaa bbb.", "ccc ddd", "eee"]

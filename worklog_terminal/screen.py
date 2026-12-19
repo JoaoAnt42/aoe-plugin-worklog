@@ -6,6 +6,7 @@ from worklog_terminal import model
 from worklog_terminal.text import cells, clean, fit, pad, tail, wrap
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from datetime import datetime
 
     from worklog_terminal.model import Task, ViewState
@@ -24,7 +25,7 @@ def _needs_you_line(count: int) -> str:
     return f"{count} needs you" if count == 1 else f"{count} need you"
 
 
-def _counts(values: list[str]) -> str:
+def _counts(values: Iterable[str]) -> str:
     return "".join(f" {value:>{len(name)}}" for name, value in zip(model.BUCKETS, values, strict=True))
 
 
@@ -32,8 +33,9 @@ def _overview(view: ViewState, tasks: list[Task], cols: int, now: datetime) -> B
     groups = model.grouped(tasks, now)
     if not groups:
         return [], ["no tasks"], None
-    room = max(cols - 2 - cells(_counts(list(model.BUCKETS))), 0)
-    header = f"{UNSELECTED} {pad('project', room)}{_counts(list(model.BUCKETS))}"
+    labels = _counts(model.BUCKETS)
+    room = max(cols - 2 - cells(labels), 0)
+    header = f"{UNSELECTED} {pad('project', room)}{labels}"
     lines = [
         f"{SELECTED if project == view.project else UNSELECTED} {pad(clean(project), room)}"
         f"{_counts([str(len(found)) if found else '·' for found in buckets.values()])}"
@@ -77,7 +79,7 @@ def _entry(index: int, chosen: int, text: str) -> str:
     return f"{SELECTED if index == chosen else UNSELECTED}   {text}"
 
 
-def _detail_lines(view: ViewState, task: Task, cols: int, now: datetime) -> tuple[list[str], int | None]:
+def _detail(view: ViewState, task: Task, cols: int, now: datetime) -> Body:
     lines = [f"#{task.id} {clean(task.title)}", f"{model.project_label(task)}  {clean(task.status)}"]
     if task.waiting:
         lines.append(f"waiting: {clean(task.waiting)}")
@@ -98,11 +100,6 @@ def _detail_lines(view: ViewState, task: Task, cols: int, now: datetime) -> tupl
     chosen = min(view.detail_index, len(entries) - 1)
     focus = len(lines) + chosen if entries else None
     lines.extend(_entry(index, chosen, text) for index, text in enumerate(entries))
-    return lines, focus
-
-
-def _detail(view: ViewState, task: Task, cols: int, now: datetime) -> Body:
-    lines, focus = _detail_lines(view, task, cols, now)
     return [], lines, None if focus is None else (focus, 1)
 
 

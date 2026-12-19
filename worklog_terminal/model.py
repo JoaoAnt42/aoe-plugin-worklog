@@ -289,9 +289,12 @@ def _order(name: str, tasks: list[Task]) -> list[Task]:
 
 
 def grouped(tasks: list[Task], now: datetime) -> dict[str, dict[str, list[Task]]]:
-    groups: dict[str, dict[str, list[Task]]] = {}
-    for project in sorted({t.project for t in tasks}, key=lambda p: (p.casefold(), p)):
-        mine = [t for t in tasks if t.project == project]
-        by_bucket = {name: [t for t in mine if bucket(t, now) == name] for name in BUCKETS}
-        groups[project] = {name: _order(name, found) for name, found in by_bucket.items()}
-    return groups
+    groups: dict[str, dict[str, list[Task]]] = {
+        project: {name: [] for name in BUCKETS}
+        for project in sorted({t.project for t in tasks}, key=lambda p: (p.casefold(), p))
+    }
+    for task in tasks:
+        groups[task.project][bucket(task, now)].append(task)
+    return {
+        project: {name: _order(name, found) for name, found in buckets.items()} for project, buckets in groups.items()
+    }

@@ -8,7 +8,7 @@ from worklog_terminal import model
 from worklog_terminal.model import ParseError, Project, Session, Task, ViewState
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
     from datetime import datetime
 
     from worklog_terminal.tasks_cli import Child, Outcome
@@ -181,8 +181,8 @@ class App:
         self._settle(project_at, task_at)
 
     @staticmethod
-    def _index(items: list[str] | list[int], item: str | int | None) -> int:
-        return items.index(item) if item in items else 0  # type: ignore[arg-type]
+    def _index(items: Sequence[object], item: object) -> int:
+        return items.index(item) if item in items else 0
 
     def _grouped(self) -> dict[str, dict[str, list[Task]]]:
         return model.grouped(self._tasks, self._now())
