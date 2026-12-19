@@ -1,20 +1,22 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from worklog_terminal import model
-from worklog_terminal.model import ParseError, Project, Task, ViewState
+from worklog_terminal.model import ParseError, Project, Session, Task, ViewState
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from datetime import datetime
 
-    from worklog_terminal.tasks_cli import Outcome
+    from worklog_terminal.tasks_cli import Child, Outcome
 
 LIST = ["list", "--json"]
 GATES = {"d": ("todo",), "w": ("todo", "followup")}
 MOVES = {"j": 1, "down": 1, "k": -1, "up": -1}
+DEFAULT_QUESTION = "Where does this stand?"
 
 
 def _refusal(key: str, status: str) -> str | None:
@@ -33,15 +35,44 @@ def _deletes(task: Task) -> bool:
     return task.status == "followup" and len(task.followups) == 1
 
 
+def _add_argv(profile: str, message: str) -> list[str]:
+    intro = f"This is Joao's conversation about the tasks in his worklog, aoe profile {profile}."
+    return [
+        "aoe",
+        "add",
+        str(Path.home()),
+        "-p",
+        profile,
+        "--tool",
+        "claude",
+        "--title",
+        f"tasks-{profile}",
+        "--trust-hooks",
+        "--launch",
+        "--prompt",
+        f"{intro} {message}",
+    ]
+
+
 def _unreadable(reason: object) -> str:
     return f"worklog unreadable: {reason}"
 
 
 class App:
-    def __init__(self, run: Callable[[list[str]], Outcome], now: Callable[[], datetime]) -> None:
+    def __init__(
+        self,
+        run: Callable[[list[str]], Outcome],
+        now: Callable[[], datetime],
+        run_aoe: Callable[[list[str]], Outcome],
+        spawn: Callable[[list[str]], Child],
+    ) -> None:
         self.view = ViewState()
         self._run = run
         self._now = now
+        self._run_aoe = run_aoe
+        self._spawn = spawn
+        self._spawned: dict[str, tuple[str, Child]] = {}
+        self._asked: dict[int, str] = {}
         self._tasks: list[Task] = []
         self._handler: Callable[[str], None] | None = None
         self._read_error = ""
@@ -55,6 +86,7 @@ class App:
             "f": self._ask_follow_done,
             "u": self._ask_unblock,
             "a": self._ask_project,
+            "c": self._ask_about,
         }
 
     @property
@@ -73,8 +105,18 @@ class App:
         self._load()
 
     def refresh(self) -> None:
+        self._reap()
         if self.view.prompt is None:
             self.reload()
+
+    def _reap(self) -> None:
+        for profile, (verb, child) in list(self._spawned.items()):
+            code = child.poll()
+            if code is None:
+                continue
+            del self._spawned[profile]
+            if code != 0:
+                self._set(status=f"{verb} tasks-{profile} failed: {child.last_error() or f'exited with {code}'}")
 
     def _set(self, **changes: object) -> None:
         self.view = replace(self.view, **changes)  # type: ignore[arg-type]
@@ -334,3 +376,66 @@ class App:
             argv.append(f"--subproject={project.subproject}")
         if self._write([*argv, "--status=todo", f"--title={title}"]) and self._load():
             self._set(status=f"added {title}")
+
+    def _ask_about(self) -> None:
+        task = self._selected_task()
+        if task is None:
+            self._set(status="select a task first")
+            return
+        self._text_prompt(f"ask about #{task.id}: ", "", lambda text: self._ask(task, text))
+
+    def _ask(self, task: Task, text: str) -> None:
+        self._reap()
+        if self._still_opening(self._asked.get(task.id)):
+            return
+        profile = self._profile(task)
+        if profile is None:
+            return
+        self._asked[task.id] = profile
+        if self._still_opening(profile):
+            return
+        sessions = self._sessions(profile)
+        if sessions is None:
+            return
+        message = f"About task #{task.id} (run `tasks show {task.id}`): {text.strip() or DEFAULT_QUESTION}"
+        found = model.live_session(sessions, profile, f"tasks-{profile}")
+        if found is None:
+            self._start("opening", profile, _add_argv(profile, message), f"opening tasks-{profile}")
+        else:
+            argv = ["aoe", "send", "-p", profile, found, "--", message]
+            self._start("sending to", profile, argv, f"sent to tasks-{profile}")
+
+    def _still_opening(self, profile: str | None) -> bool:
+        opening = profile is not None and self._spawned.get(profile, ("", None))[0] == "opening"
+        if opening:
+            self._set(status=f"tasks-{profile} is still opening")
+        return opening
+
+    def _profile(self, task: Task) -> str | None:
+        outcome = self._run(["projects", "--json"])
+        if not outcome.ok:
+            self._set(status=outcome.error)
+            return None
+        projects = model.parse_projects(outcome.stdout)
+        if isinstance(projects, ParseError):
+            self._set(status=_unreadable(projects))
+            return None
+        profile = model.profile_of(task, projects)
+        if profile is None:
+            self._set(status=f"no aoe profile for {task.project}")
+        return profile
+
+    def _sessions(self, profile: str) -> list[Session] | None:
+        outcome = self._run_aoe(["list", "--json", "-p", profile])
+        if not outcome.ok:
+            self._set(status=outcome.error)
+            return None
+        sessions = model.parse_sessions(outcome.stdout)
+        if isinstance(sessions, ParseError):
+            self._set(status=f"aoe unreadable: {sessions}")
+            return None
+        return sessions
+
+    def _start(self, verb: str, profile: str, argv: list[str], status: str) -> None:
+        self._spawned[profile] = (verb, self._spawn(argv))
+        self._set(status=status)
