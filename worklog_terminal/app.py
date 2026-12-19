@@ -218,7 +218,9 @@ class App:
     def _ask_waiting(self) -> None:
         task = self._gated("w")
         if task is not None:
-            self._text_prompt(f"waiting #{task.id}:", task.waiting or "", lambda text: self._set_waiting(task.id, text))
+            self._text_prompt(
+                f"waiting #{task.id}: ", task.waiting or "", lambda text: self._set_waiting(task.id, text)
+            )
 
     def _set_waiting(self, task_id: int, text: str) -> None:
         if self._recheck("w", task_id) and self._write(["set", str(task_id), f"--waiting={text}"]):
@@ -269,7 +271,7 @@ class App:
             self._pick_project(projects, 0)
 
     def _pick_project(self, projects: list[Project], index: int) -> None:
-        self._set(prompt="project:", prompt_text=_label(projects[index]))
+        self._set(prompt="project: ", prompt_text=_label(projects[index]))
         self._handler = lambda k: self._pick(k, projects, index)
 
     def _pick(self, k: str, projects: list[Project], index: int) -> None:
@@ -279,7 +281,7 @@ class App:
             self._pick_project(projects, (index + (1 if k == "down" else -1)) % len(projects))
         elif k == "enter":
             project = projects[index]
-            self._text_prompt(f"title in {_label(project)}:", "", lambda title: self._add(project, title))
+            self._text_prompt(f"title in {_label(project)}: ", "", lambda title: self._add(project, title))
 
     def _add(self, project: Project, text: str) -> None:
         title = text.strip()
