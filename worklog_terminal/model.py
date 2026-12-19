@@ -1,0 +1,214 @@
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from worklog_terminal.text import clean
+
+STATUS_ORDER = ("todo", "ongoing", "pending", "followup")
+
+
+class ParseError:
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+
+    def __str__(self) -> str:
+        return self.reason
+
+
+class _InvalidError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Link:
+    url: str
+    label: str | None
+
+
+@dataclass(frozen=True)
+class Blocker:
+    id: int
+    who: str
+    what: str
+    since: str | None
+
+
+@dataclass(frozen=True)
+class FollowUp:
+    id: int
+    when: str
+    what: str
+
+
+@dataclass(frozen=True)
+class Task:
+    id: int
+    project: str
+    subproject: str | None
+    status: str
+    title: str
+    waiting: str | None
+    plan: str | None
+    links: tuple[Link, ...]
+    blockers: tuple[Blocker, ...]
+    followups: tuple[FollowUp, ...]
+
+
+@dataclass(frozen=True)
+class Project:
+    project: str
+    subproject: str
+
+
+def _load_list(raw: str) -> list[object] | ParseError:
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as error:
+        return ParseError(f"not json: {error}")
+    if not isinstance(data, list):
+        return ParseError("reply is not a list")
+    return data
+
+
+def _field(item: dict[str, object], key: str, kind: type) -> object:
+    value = item.get(key)
+    if not isinstance(value, kind) or isinstance(value, bool):
+        raise _InvalidError(f"{key} is missing or not a {kind.__name__}")
+    return value
+
+
+def _text(item: dict[str, object], key: str) -> str:
+    return str(_field(item, key, str))
+
+
+def _number(item: dict[str, object], key: str) -> int:
+    return int(str(_field(item, key, int)))
+
+
+def _optional_text(item: dict[str, object], key: str) -> str | None:
+    if item.get(key) is None:
+        return None
+    return _text(item, key)
+
+
+def _objects(item: dict[str, object], key: str) -> list[dict[str, object]]:
+    value = item.get(key)
+    if not isinstance(value, list) or not all(isinstance(entry, dict) for entry in value):
+        raise _InvalidError(f"{key} is missing or not a list of objects")
+    return value
+
+
+def _task(item: dict[str, object]) -> Task:
+    return Task(
+        id=_number(item, "id"),
+        project=_text(item, "project"),
+        subproject=_optional_text(item, "subproject"),
+        status=_text(item, "status"),
+        title=_text(item, "title"),
+        waiting=_optional_text(item, "waiting"),
+        plan=_optional_text(item, "plan"),
+        links=tuple(Link(_text(link, "url"), _optional_text(link, "label")) for link in _objects(item, "links")),
+        blockers=tuple(
+            Blocker(_number(b, "id"), _text(b, "who"), _text(b, "what"), _optional_text(b, "since"))
+            for b in _objects(item, "blockers")
+        ),
+        followups=tuple(
+            FollowUp(_number(f, "id"), _text(f, "when"), _text(f, "what")) for f in _objects(item, "followups")
+        ),
+    )
+
+
+def _checked_task(item: object) -> Task | ParseError:
+    try:
+        return _task(_as_object(item))
+    except _InvalidError as error:
+        return ParseError(str(error))
+
+
+def parse_task(raw: str) -> Task | ParseError:
+    try:
+        return _checked_task(json.loads(raw))
+    except json.JSONDecodeError as error:
+        return ParseError(f"not json: {error}")
+
+
+def parse_tasks(raw: str) -> list[Task] | ParseError:
+    items = _load_list(raw)
+    if isinstance(items, ParseError):
+        return items
+    tasks: list[Task] = []
+    for item in items:
+        task = _checked_task(item)
+        if isinstance(task, ParseError):
+            return task
+        tasks.append(task)
+    return tasks
+
+
+def _as_object(item: object) -> dict[str, object]:
+    if not isinstance(item, dict):
+        raise _InvalidError("entry is not an object")
+    return item
+
+
+def parse_projects(raw: str) -> list[Project] | ParseError:
+    items = _load_list(raw)
+    if isinstance(items, ParseError):
+        return items
+    try:
+        entries = [_as_object(item) for item in items]
+        return [Project(_text(entry, "project"), _text(entry, "subproject")) for entry in entries]
+    except _InvalidError as error:
+        return ParseError(str(error))
+
+
+def is_due(followup: FollowUp, now: datetime) -> bool:
+    when = followup.when.strip()
+    if re.match(r"now\b", when, re.IGNORECASE):
+        return True
+    timed = re.match(r"(\d{4}-\d{2}-\d{2}) (?:after )?(\d{2}:\d{2}) UTC(?!\w)", when, re.IGNORECASE)
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", when):
+            return datetime.strptime(when, "%Y-%m-%d").astimezone() <= now
+        if timed:
+            moment = datetime.strptime(f"{timed[1]} {timed[2]}", "%Y-%m-%d %H:%M")  # noqa: DTZ007
+            return moment.replace(tzinfo=UTC) <= now
+    except ValueError:
+        return False
+    return False
+
+
+def needs_you(task: Task, now: datetime) -> bool:
+    return bool(task.status == "todo" or task.waiting or any(is_due(f, now) for f in task.followups))
+
+
+def count(tasks: list[Task], now: datetime) -> int:
+    return sum(needs_you(task, now) for task in tasks)
+
+
+@dataclass(frozen=True)
+class ViewState:
+    selected: int | None = None
+    detail: bool = False
+    detail_index: int = 0
+    prompt: str | None = None
+    prompt_text: str = ""
+    status: str = ""
+    needs_you_only: bool = False
+
+
+def project_label(task: Task) -> str:
+    project = clean(task.project)
+    return f"{project}/{clean(task.subproject)}" if task.subproject else project
+
+
+def _status_rank(status: str) -> tuple[int, str]:
+    return (STATUS_ORDER.index(status), "") if status in STATUS_ORDER else (len(STATUS_ORDER), status)
+
+
+def ordered(view: ViewState, tasks: list[Task], now: datetime) -> list[Task]:
+    shown = [task for task in tasks if needs_you(task, now)] if view.needs_you_only else tasks
+    return sorted(shown, key=lambda t: (project_label(t).casefold(), _status_rank(t.status), t.id))
