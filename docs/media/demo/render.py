@@ -23,6 +23,7 @@ def main() -> None:
             return
         duration = page.evaluate("window.DURATION")
         out = HERE / "worklog-demo.mp4"
+        partial = HERE / "worklog-demo.partial.mp4"
         ff = subprocess.Popen(
             [
                 "ffmpeg",
@@ -45,16 +46,21 @@ def main() -> None:
                 "slow",
                 "-movflags",
                 "+faststart",
-                str(out),
+                str(partial),
             ],
             stdin=subprocess.PIPE,
         )
-        for i in range(int(duration * FPS)):
-            page.evaluate(f"draw({i / FPS})")
-            ff.stdin.write(page.screenshot(type="png"))
-        ff.stdin.close()
-        ff.wait()
-        browser.close()
+        try:
+            for i in range(int(duration * FPS)):
+                page.evaluate(f"draw({i / FPS})")
+                ff.stdin.write(page.screenshot(type="png"))
+        finally:
+            ff.stdin.close()
+            code = ff.wait()
+            browser.close()
+        if code != 0:
+            sys.exit(f"ffmpeg exited with {code}; {out} is unchanged")
+        partial.replace(out)
         print(out)
 
 

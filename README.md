@@ -91,7 +91,7 @@ uv run mypy worklog_terminal
 uv run pytest
 ```
 
-The demo video is rendered from `docs/media/demo/` with Playwright and ffmpeg. `render.py` writes `worklog-demo.mp4` next to it, and `CHROME=<path>` points it at a local Chrome when Playwright has no browser installed:
+The demo video is rendered from `docs/media/demo/` with Playwright and ffmpeg, and needs the Fira Sans and JetBrains Mono fonts installed. `render.py` writes `worklog-demo.mp4` next to it, and `CHROME=<path>` points it at a local Chrome when Playwright has no browser installed:
 
 ```bash
 uv run --with playwright python docs/media/demo/render.py
