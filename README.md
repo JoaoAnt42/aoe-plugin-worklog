@@ -2,6 +2,14 @@
 
 An [Agent of Empires](https://github.com/agent-of-empires/agent-of-empires) plugin that shows the tasks worklog as an aoe session. It shows the tasks from the `tasks` CLI as a table of projects, lets you open a project to see its tasks, and acts on them with keys. It's a terminal program, so it works in the aoe TUI, the web dashboard and on a phone.
 
+## See it
+
+https://github.com/user-attachments/assets/d78bc464-fbec-4ad9-8c6a-493e6e49059f
+
+The video is an illustration with made-up projects and tasks, not a recording of a real session. It shows Worklog 0.4.0 and was made on 2026-12-20.
+
+Music: ["Heroic Age"](https://incompetech.com/music/royalty-free/mp3-royaltyfree/Heroic%20Age.mp3) by Kevin MacLeod ([incompetech.com](https://incompetech.com)), licensed under [Creative Commons: By Attribution 4.0](https://creativecommons.org/licenses/by/4.0/). Trimmed, faded and loudness-normalised for the video.
+
 ## Requirements
 
 - aoe 1.29.0 or newer (plugin API 43).
@@ -83,4 +91,10 @@ uv run ruff check .
 uv run ruff format --check .
 uv run mypy worklog_terminal
 uv run pytest
+```
+
+The demo video is rendered from `docs/media/demo/` with Playwright and ffmpeg, and needs the Fira Sans and JetBrains Mono fonts installed. `render.py` writes `worklog-demo.mp4` next to it. `CHROME=<path>` points it at a local Chrome when Playwright has no browser installed, and `MUSIC=<path>` adds the soundtrack, [Heroic Age](https://incompetech.com/music/royalty-free/mp3-royaltyfree/Heroic%20Age.mp3):
+
+```bash
+uv run --with playwright python docs/media/demo/render.py
 ```
