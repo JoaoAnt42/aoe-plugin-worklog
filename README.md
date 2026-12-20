@@ -4,7 +4,7 @@ An [Agent of Empires](https://github.com/agent-of-empires/agent-of-empires) plug
 
 ## See it
 
-VIDEO_URL
+https://github.com/user-attachments/assets/d78bc464-fbec-4ad9-8c6a-493e6e49059f
 
 The video is an illustration with made-up projects and tasks, not a recording of a real session. It shows Worklog 0.4.0 and was made on 2026-12-20.
 
