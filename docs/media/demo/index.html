@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root {
+    --bg: #241930; --panel: #1c1425; --panel2: #201729; --line: #302540; --line2: #3c3049;
+    --cream: #e6d8b4; --text: #d9caa4; --muted: #8a7b88; --dim: #5e5163;
+    --gold: #d6bd86; --goldbright: #ecd29a; --purple: #c2a5e6; --blue: #93a1cd; --teal: #7cc6b4; --red: #e08a8a;
+  }
+  html, body { margin: 0; width: 1920px; height: 1200px; background: var(--bg); overflow: hidden; }
+  body { font-family: "Fira Sans", sans-serif; color: var(--text); }
+  .mono { font-family: "JetBrains Mono", monospace; }
+  .layer { position: absolute; inset: 0; }
+  .pill { position: absolute; top: 56px; left: 50%; transform: translateX(-50%); white-space: nowrap;
+    padding: 12px 30px; border-radius: 999px; background: #2b2038; border: 1px solid var(--line2);
+    font-size: 27px; color: #b9aaa0; }
+  .pill b { color: var(--goldbright); font-weight: 600; }
+  .center { position: absolute; left: 0; right: 0; text-align: center; }
+  .icon { position: absolute; left: 50%; transform: translateX(-50%); width: 130px; height: 130px; border-radius: 30px;
+    background: #3a2d4a; border: 2px solid #4c3d5e; box-shadow: 0 20px 50px rgba(0,0,0,.35); }
+  .icon i { position: absolute; left: 26px; height: 12px; border-radius: 6px; background: #5b4b6e; }
+  .icon .chk { position: absolute; width: 22px; height: 22px; border-radius: 6px; left: 22px; }
+  .frame { position: absolute; left: 140px; top: 150px; width: 1640px; height: 940px; background: var(--panel);
+    border: 1px solid var(--line2); border-radius: 14px; overflow: hidden; box-shadow: 0 30px 80px rgba(0,0,0,.35); }
+  .side { position: absolute; left: 0; top: 0; bottom: 0; width: 360px; border-right: 1px solid var(--line2); background: #1e1628; }
+  .side .grp { font-size: 17px; letter-spacing: .08em; color: var(--muted); padding: 26px 28px 12px; }
+  .row { position: relative; height: 50px; display: flex; align-items: center; padding: 0 28px; font-size: 23px; color: var(--text); }
+  .row .dot { width: 13px; height: 13px; border-radius: 50%; margin-right: 16px; }
+  .row .st { margin-left: auto; font-size: 17px; color: var(--muted); }
+  .row.sel { background: #2c2139; }
+  .pane { position: absolute; left: 361px; top: 0; right: 0; bottom: 0; padding: 26px 40px; }
+  .plabel { font-size: 16px; letter-spacing: .08em; color: var(--muted); margin-bottom: 18px; font-family: "JetBrains Mono", monospace; }
+  .term { font-family: "JetBrains Mono", monospace; font-size: 26px; line-height: 46px; white-space: pre; color: var(--text); }
+  .term .l { position: relative; height: 46px; }
+  .term .hl { position: absolute; left: -40px; right: -40px; top: 0; bottom: 0; background: rgba(236,210,154,.08); border-left: 3px solid var(--gold); }
+  .term .t { position: relative; }
+  .needs { color: var(--goldbright); font-weight: 600; }
+  .head { color: var(--muted); }
+  .bucket { color: var(--purple); }
+  .sub { color: #b0a191; }
+  .due { color: var(--goldbright); }
+  .blk { color: var(--red); }
+  .zero { color: var(--dim); }
+  .statusrow { position: absolute; left: 40px; right: 40px; bottom: 22px; height: 44px; font-family: "JetBrains Mono", monospace;
+    font-size: 24px; line-height: 44px; white-space: pre; color: var(--teal); }
+  .statusrow.prompt { color: var(--cream); }
+  .cursor { display: inline-block; width: 13px; height: 28px; background: var(--cream); vertical-align: -5px; }
+  .key { position: absolute; min-width: 64px; height: 64px; padding: 0 16px; box-sizing: border-box; border-radius: 12px;
+    background: #3a2d4a; border: 2px solid #5a4a6c; border-bottom-width: 6px; color: var(--cream);
+    font-family: "JetBrains Mono", monospace; font-size: 30px; font-weight: 600; display: flex; align-items: center; justify-content: center; }
+  .callout { position: absolute; font-size: 22px; color: var(--goldbright); background: #2b2038; border: 1px solid #6b5a46;
+    border-radius: 10px; padding: 10px 18px; white-space: nowrap; }
+  .tile { position: absolute; width: 470px; height: 270px; background: var(--panel); border: 1px solid var(--line2); border-radius: 12px; }
+  .tile .tt { font-family: "JetBrains Mono", monospace; font-size: 19px; color: var(--muted); padding: 18px 22px; }
+  .tile .bar { height: 11px; border-radius: 6px; background: #3a2e48; margin: 14px 22px; }
+  .tag { position: absolute; padding: 8px 16px; border-radius: 8px; font-size: 21px; font-weight: 600; white-space: nowrap; }
+  .tag.g { background: #4a3d2e; color: var(--goldbright); border: 1px solid #7a6446; }
+  .tag.p { background: #3d2f52; color: var(--purple); border: 1px solid #6a5590; }
+  .tag.r { background: #4a2a36; color: #f0a8a8; border: 1px solid #7a4252; }
+  .install { position: absolute; left: 50%; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--line2);
+    border-radius: 12px; padding: 22px 34px; font-family: "JetBrains Mono", monospace; font-size: 28px; line-height: 50px; white-space: pre; color: var(--cream); }
+  .install .d { color: var(--muted); }
+  .bubble { color: var(--muted); }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+const W = 1920, H = 1200;
+const DURATION = 39;
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const ease = x => { x = clamp(x); return x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; };
+const ramp = (t, a, b) => ease((t - a) / (b - a));
+const seq = (t, a, b, f = .4) => Math.min(ramp(t, a, a + f), 1 - ramp(t, b - f, b));
+const win = (t, a, b, f = .4) => Math.min(ramp(t, a - f / 2, a + f / 2), 1 - ramp(t, b - f / 2, b + f / 2));
+const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const pad = (s, n) => s.length >= n ? s.slice(0, n) : s + " ".repeat(n - s.length);
+const typed = (s, t, a, cps = 18) => s.slice(0, Math.max(0, Math.floor((t - a) * cps)));
+
+const SCENES = { title: [0, 3.6], problem: [3.6, 8.6], frame: [8.6, 34.6], outro: [34.6, DURATION + 1] };
+
+function pill(t, a, b, html) {
+  const o = seq(t, a, b, .35);
+  if (o <= 0) return "";
+  return `<div class="pill" style="opacity:${o};transform:translate(-50%, ${(1 - ramp(t, a - .25, a + .35)) * -14}px)">${html}</div>`;
+}
+
+function icon(top, scale = 1) {
+  return `<div class="icon" style="top:${top}px;transform:translateX(-50%) scale(${scale})">
+    <div class="chk" style="top:26px;background:var(--gold)"></div><i style="top:31px;left:56px;width:52px;background:#7a6a58"></i>
+    <div class="chk" style="top:58px;background:#5b4b6e"></div><i style="top:63px;left:56px;width:44px"></i>
+    <div class="chk" style="top:90px;background:#5b4b6e"></div><i style="top:95px;left:56px;width:36px"></i></div>`;
+}
+
+function titleScene(t) {
+  const o = 1 - ramp(t, SCENES.title[1] - .45, SCENES.title[1]);
+  if (o <= 0) return "";
+  const up = k => `opacity:${ramp(t, .15 * k, .15 * k + .6)};transform:translateY(${(1 - ramp(t, .15 * k, .15 * k + .6)) * 18}px)`;
+  return `<div class="layer" style="opacity:${o}">
+    <div style="${up(0)}">${icon(300)}</div>
+    <div class="center" style="top:470px;font-size:120px;font-weight:700;color:var(--cream);letter-spacing:-1px;${up(1)}">Worklog</div>
+    <div class="center" style="top:640px;font-size:40px;color:#c9b993;${up(2)}">Your tasks worklog, as an aoe session.</div>
+    <div class="center" style="top:715px;font-size:25px;color:var(--muted);${up(3)}">A plugin for Agent of Empires</div>
+  </div>`;
+}
+
+function problemScene(t) {
+  const [a, b] = SCENES.problem;
+  const o = seq(t, a, b, .45);
+  if (o <= 0) return "";
+  const tiles = [
+    ["rate-limits", 240, 290, ["g", "todo: pick a library", 150]],
+    ["cache-fix", 725, 290, ["g", "follow-up due", 150]],
+    ["review-acme-api", 1210, 290, ["p", "in review", 150]],
+    ["sessions-redis", 240, 620, ["r", "blocked on dana", 150]],
+    ["pr-web-398", 725, 620, null],
+    ["docs-search", 1210, 620, ["g", "waiting on your answer", 150]],
+  ];
+  let html = pill(t, a + .1, b, `Agents work in parallel. <b>What needs you is spread across them.</b>`);
+  tiles.forEach(([name, x, y, tag], i) => {
+    const s = a + .25 + i * .12, k = ramp(t, s, s + .5);
+    const widths = [78, 62, 70, 48, 66];
+    html += `<div class="tile" style="left:${x}px;top:${y}px;opacity:${k};transform:translateY(${(1 - k) * 20}px)">
+      <div class="tt">${name}</div>${widths.map((w, j) => `<div class="bar" style="width:${(w + (i * 7 + j * 13) % 20)}%"></div>`).join("")}</div>`;
+    if (tag) {
+      const ts = a + 1.3 + i * .32, tk = ramp(t, ts, ts + .35);
+      html += `<div style="position:absolute;left:${x}px;top:${y + 200}px;width:450px;height:50px;opacity:${tk}"><div class="tag ${tag[0]}" style="right:0;top:0;transform:scale(${.8 + .2 * tk});transform-origin:right center">${tag[1]}</div></div>`;
+    }
+  });
+  return `<div class="layer" style="opacity:${o}">${html}</div>`;
+}
+
+const LABELS = ["me", "blocked", "review", "running", "later"];
+const COLS = 58;
+function overviewLines() {
+  const labels = LABELS.map(n => " " + n).join("");
+  const room = COLS - 2 - labels.length;
+  const rows = [
+    ["acme-api", ["2", "1", "1", "1", "·"]],
+    ["acme-web", ["·", "·", "2", "·", "1"]],
+    ["docs-site", ["·", "1", "·", "·", "·"]],
+    ["homelab", ["·", "·", "·", "·", "2"]],
+  ];
+  const head = `<span class="head">  ${pad("project", room)}${labels}</span>`;
+  const body = rows.map(([p, v], i) => {
+    const cells = v.map((x, j) => {
+      const cell = " " + x.padStart(LABELS[j].length);
+      if (x === "·") return `<span class="zero">${cell}</span>`;
+      return j === 0 ? `<span class="needs">${cell}</span>` : cell;
+    }).join("");
+    return { html: `${i === 0 ? ">" : " "} ${pad(p, room)}${cells}`, sel: i === 0 };
+  });
+  return [{ html: head }, ...body];
+}
+
+function projectLines(done57, selected) {
+  const sel = id => (id === selected ? ">" : " ");
+  const lines = [{ html: `<span class="sub">acme-api</span>` }];
+  lines.push({ html: `<span class="bucket">  me (${done57 ? 1 : 2})</span>` });
+  if (!done57) lines.push({ html: `${sel(57)}   #57 Pick a rate-limit library`, sel: selected === 57, id: 57 });
+  lines.push({ html: `${sel(61)}   #61 Check the error rate after the cache fix`, sel: selected === 61, id: 61 });
+  lines.push({ html: `<span class="due">      2026-12-19: compare 5xx before and after [due]</span>`, sel: selected === 61, mark: "due" });
+  lines.push({ html: `<span class="bucket">  blocked (1)</span>` });
+  lines.push({ html: `    #63 Move sessions to Redis` });
+  lines.push({ html: `<span class="blk">      dana: staging Redis credentials · since 2026-12-18</span>`, mark: "blk" });
+  lines.push({ html: `<span class="bucket">  review (1)</span>` });
+  lines.push({ html: `    #64 Add rate limits` });
+  lines.push({ html: `<span class="bucket">  running (1)</span>` });
+  lines.push({ html: `    #66 Fix cache invalidation` });
+  return lines;
+}
+
+function key(t, at, label, x, y) {
+  const o = win(t, at, at + .7, .25);
+  if (o <= 0) return "";
+  const press = 1 - .12 * win(t, at + .12, at + .32, .1);
+  return `<div class="key" style="left:${x}px;top:${y}px;opacity:${o};transform:scale(${press})">${label}</div>`;
+}
+
+function frameScene(t) {
+  const [a, b] = SCENES.frame;
+  const o = seq(t, a, b, .5);
+  if (o <= 0) return "";
+  const T = { enter: 15.0, project: 15.6, act: 22.0, d: 22.7, y: 24.0, j: 25.0, c: 25.9, type: 26.5, ret: 28.2, sent: 29.0, tasks: 30.0 };
+
+  const workingTasks = t > T.ret + .4;
+  const needs = t > T.y + .15 ? 1 : 2;
+  const onTasks = t > T.tasks;
+  const sessions = [
+    ["worklog", needs > 0 ? "waiting" : "idle", "var(--gold)"],
+    ["tasks-acme", workingTasks ? (t > 33.8 ? "waiting" : "working") : "idle", workingTasks ? (t > 33.8 ? "var(--gold)" : "var(--teal)") : "var(--dim)"],
+    ["pr-api-412", "working", "var(--teal)"],
+    ["pr-web-398", "idle", "var(--dim)"],
+    ["review-acme-api", "working", "var(--teal)"],
+    ["pr-sweep", "inbox", "var(--blue)"],
+  ];
+  const selRow = onTasks ? 1 : 0;
+  const side = `<div class="side"><div class="grp">ACME</div>${sessions.map(([n, s, c], i) => {
+    const flash = i === 0 ? win(t, 12.2, 14.6, .4) : 0;
+    return `<div class="row ${i === selRow ? "sel" : ""}" style="${flash ? `box-shadow: inset 0 0 0 ${2 * flash}px rgba(236,210,154,${.8 * flash})` : ""}">
+      <div class="dot" style="background:${c}"></div>${n}<span class="st" style="${i === 0 && s === "waiting" ? "color:var(--goldbright)" : ""}">${s}</span></div>`;
+  }).join("")}</div>`;
+
+  let paneLabel, lines, status = "", statusCls = "", needLine = needs === 1 ? "1 needs you" : `${needs} need you`;
+  let appear = a + .3;
+  if (onTasks) {
+    paneLabel = "TASKS-ACME";
+  } else if (t < T.project) {
+    paneLabel = "WORKLOG"; lines = overviewLines();
+  } else {
+    paneLabel = "WORKLOG";
+    lines = projectLines(t > T.y + .15, t > T.y + .15 ? 61 : 57);
+    appear = T.project;
+    if (t > T.d && t < T.y) { status = `done #57? y/n<span class="cursor"></span>`; statusCls = "prompt"; }
+    else if (t > T.y && t < T.c) status = "#57 removed";
+    else if (t > T.c && t < T.ret) {
+      status = `ask about #61: ${esc(typed("Did the error rate drop?", t, T.type, 17))}<span class="cursor"></span>`; statusCls = "prompt";
+    } else if (t > T.ret && t < T.sent) status = "sending to tasks-acme";
+    else if (t > T.sent) status = "sent to tasks-acme";
+  }
+
+  let pane;
+  if (onTasks) {
+    const k = ramp(t, T.tasks, T.tasks + .4);
+    const msg = "> About task #61 (run `tasks show 61`): Did the error\n  rate drop?";
+    const answer = [
+      [31.0, "● tasks show 61"],
+      [31.8, "● The follow-up asks to compare 5xx before and after the fix."],
+      [32.6, "● 5xx went from 2.1% to 0.3% since the 18:40 deploy."],
+      [33.6, "● Want me to mark the follow-up done?"],
+    ];
+    pane = `<div class="plabel">${paneLabel}</div><div class="term" style="opacity:${k}">${esc(msg)}\n\n${answer.map(([at, s]) => {
+      const v = ramp(t, at, at + .35);
+      return `<div style="opacity:${v};color:${s.startsWith("● Want") ? "var(--cream)" : "#b0a191"}"><span style="color:${s.startsWith("● Want") ? "var(--gold)" : "var(--teal)"}">●</span>${esc(s.slice(1))}</div>`;
+    }).join("")}</div>`;
+  } else {
+    const needPulse = win(t, 12.2, 14.6, .4);
+    const rows = [`<div class="l"><span class="t needs" style="${needPulse ? `text-shadow:0 0 ${18 * needPulse}px rgba(236,210,154,.9)` : ""}">${needLine}</span></div>`];
+    lines.forEach((ln, i) => {
+      const v = ramp(t, appear + i * .07, appear + i * .07 + .3);
+      const markGlow = ln.mark && t > 17.2 && t < T.act ? win(t, ln.mark === "due" ? 17.6 : 18.8, 21.6, .4) : 0;
+      rows.push(`<div class="l" style="opacity:${v}">${ln.sel ? `<div class="hl"></div>` : ""}${markGlow ? `<div class="hl" style="background:rgba(194,165,230,${.12 * markGlow});border-left-color:rgba(194,165,230,${markGlow})"></div>` : ""}<span class="t">${ln.html}</span></div>`);
+    });
+    pane = `<div class="plabel">${paneLabel}</div><div class="term">${rows.join("")}</div>
+      <div class="statusrow ${statusCls}">${status}</div>`;
+  }
+
+  const fx = 140, fy = 150;
+  let keys = "";
+  keys += key(t, T.enter - .1, "⏎", fx + 1640 - 110, fy + 940 - 100);
+  keys += key(t, T.d, "d", fx + 1640 - 110, fy + 940 - 100);
+  keys += key(t, T.y, "y", fx + 1640 - 110, fy + 940 - 100);
+  keys += key(t, T.c, "c", fx + 1640 - 110, fy + 940 - 100);
+  keys += key(t, T.ret, "⏎", fx + 1640 - 110, fy + 940 - 100);
+
+  const callO = win(t, 12.3, 14.6, .4);
+  const callout = callO > 0 ? `<div class="callout" style="left:${fx + 380}px;top:${fy + 830}px;opacity:${callO}">The worklog row reads <b>waiting</b> while something needs you</div>` : "";
+
+  const caps = [
+    pill(t, a + .2, T.project, `<b>1.</b> One table: what needs you in each project`),
+    pill(t, T.project, T.act, `<b>2.</b> Open a project: <b>blockers and follow-ups</b> sit under each task`),
+    pill(t, T.act, T.tasks, `<b>3.</b> Act with keys: <b>mark a task done</b>, or <b>ask Claude</b> about it`),
+    pill(t, T.tasks, b, `<b>4.</b> The question lands in the project's <b>tasks session</b>, which reads the task itself`),
+  ].join("");
+
+  return `<div class="layer" style="opacity:${o}">${caps}
+    <div class="frame" style="transform:translateY(${(1 - ramp(t, a - .2, a + .5)) * 30}px)">${side}<div class="pane">${pane}</div></div>${callout}${keys}</div>`;
+}
+
+function outroScene(t) {
+  const a = SCENES.outro[0];
+  const o = ramp(t, a, a + .5);
+  if (o <= 0) return "";
+  const up = k => `opacity:${ramp(t, a + .15 * k, a + .15 * k + .6)};transform:translateY(${(1 - ramp(t, a + .15 * k, a + .15 * k + .6)) * 18}px)`;
+  return `<div class="layer" style="opacity:${o}">
+    <div style="${up(0)}">${icon(250, .8)}</div>
+    <div class="center" style="top:400px;font-size:104px;font-weight:700;color:var(--cream)">Worklog</div>
+    <div class="center" style="top:545px;font-size:36px;color:#c9b993;${up(1)}">See what needs you. Act on it with a key.</div>
+    <div style="${up(2)}"><div class="install" style="top:650px"><span class="d">$</span> aoe plugin install gh:JoaoAnt42/aoe-plugin-worklog
+<span class="d">$</span> aoe add --tool worklog ~</div></div>
+  </div>`;
+}
+
+function draw(t) {
+  document.getElementById("root").innerHTML = titleScene(t) + problemScene(t) + frameScene(t) + outroScene(t);
+}
+window.DURATION = DURATION;
+window.draw = draw;
+const q = new URLSearchParams(location.search).get("t");
+if (q !== null) draw(parseFloat(q));
+else { const s = performance.now(); const loop = () => { draw(((performance.now() - s) / 1000) % DURATION); requestAnimationFrame(loop); }; loop(); }
+</script>
+</body>
+</html>

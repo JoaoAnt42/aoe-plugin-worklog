@@ -2,6 +2,12 @@
 
 An [Agent of Empires](https://github.com/agent-of-empires/agent-of-empires) plugin that shows the tasks worklog as an aoe session. It shows the tasks from the `tasks` CLI as a table of projects, lets you open a project to see its tasks, and acts on them with keys. It's a terminal program, so it works in the aoe TUI, the web dashboard and on a phone.
 
+## See it
+
+VIDEO_URL
+
+The video is an illustration with made-up projects and tasks, not a recording of a real session. It shows Worklog 0.4.0 and was made on 2026-12-20.
+
 ## Requirements
 
 - aoe 1.29.0 or newer (plugin API 43).
@@ -83,4 +89,10 @@ uv run ruff check .
 uv run ruff format --check .
 uv run mypy worklog_terminal
 uv run pytest
+```
+
+The demo video is rendered from `docs/media/demo/` with Playwright and ffmpeg. `render.py` writes `worklog-demo.mp4` next to it, and `CHROME=<path>` points it at a local Chrome when Playwright has no browser installed:
+
+```bash
+uv run --with playwright python docs/media/demo/render.py
 ```

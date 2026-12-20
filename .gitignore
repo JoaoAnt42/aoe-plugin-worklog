@@ -11,3 +11,6 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+
+docs/media/demo/*.mp4
+docs/media/demo/still_*.png
