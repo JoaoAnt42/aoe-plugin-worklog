@@ -8,7 +8,7 @@ https://github.com/user-attachments/assets/d78bc464-fbec-4ad9-8c6a-493e6e49059f
 
 The video is an illustration with made-up projects and tasks, not a recording of a real session. It shows Worklog 0.4.0 and was made on 2026-12-20.
 
-Music: "Heroic Age" by Kevin MacLeod ([incompetech.com](https://incompetech.com)), licensed under [Creative Commons: By Attribution 4.0](https://creativecommons.org/licenses/by/4.0/).
+Music: ["Heroic Age"](https://incompetech.com/music/royalty-free/mp3-royaltyfree/Heroic%20Age.mp3) by Kevin MacLeod ([incompetech.com](https://incompetech.com)), licensed under [Creative Commons: By Attribution 4.0](https://creativecommons.org/licenses/by/4.0/). Trimmed, faded and loudness-normalised for the video.
 
 ## Requirements
 

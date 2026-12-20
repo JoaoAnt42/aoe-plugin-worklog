@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+from contextlib import suppress
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -55,8 +56,11 @@ def main() -> None:
             for i in range(int(duration * FPS)):
                 page.evaluate(f"draw({i / FPS})")
                 ff.stdin.write(page.screenshot(type="png"))
+        except BrokenPipeError:
+            pass
         finally:
-            ff.stdin.close()
+            with suppress(BrokenPipeError):
+                ff.stdin.close()
             code = ff.wait()
             browser.close()
         if code != 0:
@@ -99,7 +103,6 @@ def score(video: Path, music: Path, duration: float) -> None:
             "160k",
             "-ar",
             "44100",
-            "-shortest",
             "-movflags",
             "+faststart",
             str(scored),
