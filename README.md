@@ -8,6 +8,8 @@ VIDEO_URL
 
 The video is an illustration with made-up projects and tasks, not a recording of a real session. It shows Worklog 0.4.0 and was made on 2026-12-20.
 
+Music: "Heroic Age" by Kevin MacLeod ([incompetech.com](https://incompetech.com)), licensed under [Creative Commons: By Attribution 4.0](https://creativecommons.org/licenses/by/4.0/).
+
 ## Requirements
 
 - aoe 1.29.0 or newer (plugin API 43).
@@ -91,7 +93,7 @@ uv run mypy worklog_terminal
 uv run pytest
 ```
 
-The demo video is rendered from `docs/media/demo/` with Playwright and ffmpeg, and needs the Fira Sans and JetBrains Mono fonts installed. `render.py` writes `worklog-demo.mp4` next to it, and `CHROME=<path>` points it at a local Chrome when Playwright has no browser installed:
+The demo video is rendered from `docs/media/demo/` with Playwright and ffmpeg, and needs the Fira Sans and JetBrains Mono fonts installed. `render.py` writes `worklog-demo.mp4` next to it. `CHROME=<path>` points it at a local Chrome when Playwright has no browser installed, and `MUSIC=<path>` adds the soundtrack, [Heroic Age](https://incompetech.com/music/royalty-free/mp3-royaltyfree/Heroic%20Age.mp3):
 
 ```bash
 uv run --with playwright python docs/media/demo/render.py

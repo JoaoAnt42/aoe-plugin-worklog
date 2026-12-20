@@ -7,6 +7,7 @@ from playwright.sync_api import sync_playwright
 
 HERE = Path(__file__).parent
 FPS = 30
+MUSIC_START_SECONDS = 51
 
 
 def main() -> None:
@@ -60,8 +61,52 @@ def main() -> None:
             browser.close()
         if code != 0:
             sys.exit(f"ffmpeg exited with {code}; {out} is unchanged")
+        music = os.environ.get("MUSIC")
+        if music:
+            score(partial, Path(music), duration)
         partial.replace(out)
         print(out)
+
+
+def score(video: Path, music: Path, duration: float) -> None:
+    scored = video.with_suffix(".scored.mp4")
+    fade_out = duration - 3
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-i",
+            str(video),
+            "-ss",
+            str(MUSIC_START_SECONDS),
+            "-t",
+            str(duration),
+            "-i",
+            str(music),
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-af",
+            f"afade=t=in:d=1.2,afade=t=out:st={fade_out}:d=3,loudnorm=I=-16:TP=-1.5",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "160k",
+            "-ar",
+            "44100",
+            "-shortest",
+            "-movflags",
+            "+faststart",
+            str(scored),
+        ],
+        check=True,
+    )
+    scored.replace(video)
 
 
 if __name__ == "__main__":
