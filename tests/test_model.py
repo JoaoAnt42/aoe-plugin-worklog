@@ -353,7 +353,6 @@ def worklog_session(**overrides: object) -> dict:
 
 
 def worklog_to_open_of(*sessions: dict) -> object:
-    assert hasattr(model, "worklog_to_open")
     return model.worklog_to_open(parse_sessions_of(*sessions))
 
 
