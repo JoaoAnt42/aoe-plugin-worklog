@@ -9,7 +9,7 @@ import time
 from typing import TYPE_CHECKING
 
 from worklog_terminal import opener, tasks_cli
-from worklog_terminal.opener import TryFailed
+from worklog_terminal.opener import SwitchUnreadable, TryFailed
 
 if TYPE_CHECKING:
     from worklog_terminal.tasks_cli import Outcome
@@ -55,6 +55,7 @@ class Host:
         return result["value"]
 
     def _call(self, method: str, params: dict[str, object]) -> dict[str, object]:
+        self._held = b""
         request_id = next(self._ids)
         line = json.dumps({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
         os.write(STDOUT, line.encode() + b"\n")
@@ -97,6 +98,8 @@ def _open_worklog(host: Host, boot: str) -> None:
         try:
             if opener.attempt(host, _run_aoe, boot):
                 return
+        except SwitchUnreadable as error:
+            _log(str(error))
         except TryFailed as error:
             failures += 1
             _log(f"try {failures} of {MAX_TRIES} failed: {error}")

@@ -22,7 +22,7 @@ Music: ["Heroic Age"](https://incompetech.com/music/royalty-free/mp3-royaltyfree
 
 ```bash
 aoe plugin install gh:JoaoAnt42/aoe-plugin-worklog
-aoe add --tool worklog ~
+aoe add --tool worklog --no-sandbox ~
 ```
 
 To try a local clone, run `aoe plugin install --dev <path to the clone>` instead of the first command.

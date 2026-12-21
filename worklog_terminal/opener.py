@@ -17,6 +17,10 @@ class TryFailed(Exception):  # noqa: N818
     pass
 
 
+class SwitchUnreadable(TryFailed):
+    pass
+
+
 class Host(Protocol):
     def setting(self, key: str) -> object: ...
 
@@ -39,7 +43,11 @@ def _checked(step: str, outcome: Outcome) -> str:
 
 
 def attempt(host: Host, run_aoe: Callable[[list[str]], Outcome], boot: str) -> bool:
-    if host.setting("open_on_start") is not True:
+    try:
+        switch = host.setting("open_on_start")
+    except TryFailed as error:
+        raise SwitchUnreadable(f"cannot read the switch: {error}") from error
+    if switch is not True:
         return False
     if host.load("opened_boot") == boot:
         return True
@@ -49,7 +57,9 @@ def attempt(host: Host, run_aoe: Callable[[list[str]], Outcome], boot: str) -> b
     target = model.worklog_to_open(sessions)
     if target == "create":
         home = str(Path.home())
-        _checked("aoe add", run_aoe(["add", home, "--tool", "worklog", "--title", "Worklog", "--launch"]))
+        _checked(
+            "aoe add", run_aoe(["add", home, "--tool", "worklog", "--title", "Worklog", "--no-sandbox", "--launch"])
+        )
     elif target is not None:
         _checked(f"aoe session start {target.id}", run_aoe(["session", "start", target.id, "-p", target.profile]))
     host.save("opened_boot", boot)
