@@ -95,7 +95,7 @@ After a reboot, Worklog stays stopped. This switch opens it again. It's off by d
 - Turned on while aoe runs, it opens Worklog within 30 seconds, if the switch hasn't opened it since the computer started.
 - Closed or deleted later, Worklog stays closed until the next start.
 - A Worklog you stopped by hand before the restart opens too.
-- An archived, snoozed, ignored or trashed Worklog is left alone, and no second one is created.
+- An archived, snoozed, ignored or trashed Worklog is left alone, and no second one is created. With aoe's trash turned on, a deleted Worklog is in the trash, so it stays closed until you restore it or empty the trash.
 - It needs Linux. Elsewhere the switch does nothing.
 
 If an `aoe` command fails, the plugin tries 5 times, 30 seconds apart. Each failure is a line in the plugin's log, and `aoe plugin logs io.github.joaoant42.worklog` prints where that is. If one aoe profile can't be read, Worklog doesn't open that time.
