@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/JoaoAnt42/aoe-plugin-worklog/compare/v0.4.0...v0.5.0) (2026-12-21)
+
+
+### Features
+
+* worklog opens by itself after a reboot, with a switch in aoe's settings ([#13](https://github.com/JoaoAnt42/aoe-plugin-worklog/issues/13)) ([324b1e5](https://github.com/JoaoAnt42/aoe-plugin-worklog/commit/324b1e5bcb73a4ff15a44383f9d4ececc7d46d37))
+
 ## [0.4.0](https://github.com/JoaoAnt42/aoe-plugin-worklog/compare/v0.3.0...v0.4.0) (2026-12-19)
 
 
