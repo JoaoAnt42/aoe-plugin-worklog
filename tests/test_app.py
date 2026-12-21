@@ -143,6 +143,7 @@ def session(
         "state": state,
         "profile": profile,
         "created_at": created_at,
+        "tool": "claude",
     }
 
 

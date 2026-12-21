@@ -15,16 +15,24 @@ Music: ["Heroic Age"](https://incompetech.com/music/royalty-free/mp3-royaltyfree
 - aoe 1.29.0 or newer (plugin API 43).
 - Python 3.11 or newer as `python3` on PATH. There is no build step and nothing to install.
 - The `tasks` CLI on PATH. The plugin reads and writes the worklog only through it.
-- The `aoe` CLI on PATH, to send a question about a task to a session.
+- The `aoe` CLI on PATH, to send a question about a task to a session and to open Worklog on start.
+- Linux, for "Open Worklog when aoe starts". The rest works anywhere aoe does.
 
 ## Install
 
 ```bash
 aoe plugin install gh:JoaoAnt42/aoe-plugin-worklog
-aoe add --tool worklog ~
+aoe add --tool worklog --no-sandbox ~
 ```
 
 To try a local clone, run `aoe plugin install --dev <path to the clone>` instead of the first command.
+
+Updating from a version before the open-on-start switch asks for two new permissions:
+
+- `runtime.worker`, to run a background worker.
+- `process.spawn`, to start processes.
+
+aoe reopens only sessions that have an agent conversation, and Worklog has none. So the plugin runs `aoe` itself to start it. The worker runs while aoe does, also with the switch off.
 
 ## Needs you
 
@@ -78,6 +86,19 @@ There is no quit key. Ctrl-C, or stopping the session, restores the terminal and
 - A failure of either command shows on the status line at the next refresh.
 
 The plugin never writes to the task.
+
+## Open Worklog when aoe starts
+
+After a reboot, Worklog stays stopped. This switch opens it again. It's off by default. Turn it on in aoe's settings, under the Worklog plugin.
+
+- With it on, Worklog opens once each time the computer starts. If there is no Worklog session, the plugin creates one in your home directory.
+- Turned on while aoe runs, it opens Worklog within 30 seconds, if the switch hasn't opened it since the computer started.
+- Closed or deleted later, Worklog stays closed until the next start.
+- A Worklog you stopped by hand before the restart opens too.
+- An archived, snoozed, ignored or trashed Worklog is left alone, and no second one is created. With aoe's trash turned on, a deleted Worklog is in the trash, so it stays closed until you restore it or empty the trash.
+- It needs Linux. Elsewhere the switch does nothing.
+
+If an `aoe` command fails, the plugin tries 5 times, 30 seconds apart. Each failure is a line in the plugin's log, and `aoe plugin logs io.github.joaoant42.worklog` prints where that is. If one aoe profile can't be read, Worklog doesn't open that time.
 
 ## Credit
 

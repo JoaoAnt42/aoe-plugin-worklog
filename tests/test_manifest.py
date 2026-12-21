@@ -38,12 +38,25 @@ def test_manifest_requires_aoe_1_29_up_to_2(manifest: dict) -> None:
     assert manifest["aoe_version"] == ">=1.29.0, <2.0.0"
 
 
-def test_manifest_declares_only_the_session_integration_capability(manifest: dict) -> None:
-    assert manifest["capabilities"] == ["session.integration"]
+def test_manifest_declares_exactly_the_session_integration_worker_and_spawn_capabilities(manifest: dict) -> None:
+    assert sorted(manifest["capabilities"]) == ["process.spawn", "runtime.worker", "session.integration"]
 
 
-def test_manifest_has_no_runtime_build_step(manifest: dict) -> None:
-    assert "runtime" not in manifest
+def test_manifest_runs_the_worker_as_a_system_python_command_with_no_build_step(manifest: dict) -> None:
+    assert manifest["runtime"] == {
+        "kind": "command",
+        "command": ["python3", "-s", "-m", "worklog_terminal.worker"],
+        "system": True,
+    }
+
+
+def test_manifest_has_one_setting_that_opens_worklog_on_start_and_is_off_by_default(manifest: dict) -> None:
+    assert len(manifest["settings"]) == 1
+    setting = manifest["settings"][0]
+    assert setting["key"] == "open_on_start"
+    assert setting["label"] == "Open Worklog when aoe starts"
+    assert setting["type"] == "bool"
+    assert setting["default"] is False
 
 
 def test_manifest_has_exactly_one_agent_integration(manifest: dict) -> None:

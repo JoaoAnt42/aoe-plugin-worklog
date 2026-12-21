@@ -4,6 +4,7 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Literal
 
 from worklog_terminal.text import clean
 
@@ -71,6 +72,9 @@ class Session:
     state: str
     profile: str
     created_at: str
+    tool: str
+    snoozed_until: str | None
+    ignored_at: str | None
 
 
 def _load_list(raw: str) -> list[object] | ParseError:
@@ -188,7 +192,14 @@ def profile_of(task: Task, projects: list[Project]) -> str | None:
 
 def _session(item: dict[str, object]) -> Session:
     session = Session(
-        _text(item, "id"), _text(item, "title"), _text(item, "state"), _text(item, "profile"), _text(item, "created_at")
+        _text(item, "id"),
+        _text(item, "title"),
+        _text(item, "state"),
+        _text(item, "profile"),
+        _text(item, "created_at"),
+        _text(item, "tool"),
+        _optional_text(item, "snoozed_until"),
+        _optional_text(item, "ignored_at"),
     )
     try:
         datetime.fromisoformat(session.created_at)
@@ -207,9 +218,20 @@ def parse_sessions(raw: str) -> list[Session] | ParseError:
         return ParseError(str(error))
 
 
+def _newest(sessions: list[Session]) -> Session | None:
+    return max(sessions, key=lambda s: datetime.fromisoformat(s.created_at), default=None)
+
+
 def live_session(sessions: list[Session], profile: str, title: str) -> str | None:
-    found = [s for s in sessions if s.profile == profile and s.state == "live" and s.title == title]
-    return max(found, key=lambda s: datetime.fromisoformat(s.created_at)).id if found else None
+    newest = _newest([s for s in sessions if s.profile == profile and s.state == "live" and s.title == title])
+    return newest.id if newest else None
+
+
+def worklog_to_open(sessions: list[Session]) -> Session | Literal["create"] | None:
+    worklogs = [s for s in sessions if s.tool == "worklog"]
+    if not worklogs:
+        return "create"
+    return _newest([s for s in worklogs if s.state == "live" and not s.snoozed_until and not s.ignored_at])
 
 
 def is_due(followup: FollowUp, now: datetime) -> bool:

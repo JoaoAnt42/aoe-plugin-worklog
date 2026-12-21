@@ -5,7 +5,19 @@ api_version = 43
 aoe_version = ">=1.29.0, <2.0.0"
 description = "A terminal view of your tasks worklog as an aoe session. Lists the tasks, acts on them with keys, and reads waiting while something needs you."
 
-capabilities = ["session.integration"]
+capabilities = ["session.integration", "runtime.worker", "process.spawn"]
+
+[runtime]
+kind = "command"
+command = ["python3", "-s", "-m", "worklog_terminal.worker"]
+system = true
+
+[[settings]]
+key = "open_on_start"
+label = "Open Worklog when aoe starts"
+description = "With this on, Worklog opens once each time the computer starts, and is created if there is none. If you close it later, it stays closed until the next start."
+type = "bool"
+default = false
 
 # aoe takes no plugin path in a command, so the shell finds its config folder, as the Desks plugin does.
 [[agent_integrations]]

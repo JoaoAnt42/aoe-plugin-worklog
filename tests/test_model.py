@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import time
 from collections.abc import Iterator
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -254,11 +255,39 @@ def parse_sessions_of(*sessions: dict) -> list:
     return parsed
 
 
-def test_parse_sessions_reads_the_five_fields_and_ignores_the_rest() -> None:
-    parsed = parse_sessions_of(session_json(), session_json(id="s2", state="archived", profile="zeta"))
-    assert parsed == [
-        model.Session("s1", "tasks-acme", "live", "acme", "2026-12-18T09:00:00Z"),
-        model.Session("s2", "tasks-acme", "archived", "zeta", "2026-12-18T09:00:00Z"),
+def test_parse_sessions_reads_every_field_and_ignores_the_rest() -> None:
+    parsed = parse_sessions_of(
+        session_json(status="running"),
+        session_json(
+            id="s2",
+            state="archived",
+            profile="zeta",
+            tool="worklog",
+            snoozed_until="2026-12-20T09:00:00Z",
+            ignored_at="2026-12-19T09:00:00Z",
+        ),
+    )
+    assert [asdict(s) for s in parsed] == [
+        {
+            "id": "s1",
+            "title": "tasks-acme",
+            "state": "live",
+            "profile": "acme",
+            "created_at": "2026-12-18T09:00:00Z",
+            "tool": "claude",
+            "snoozed_until": None,
+            "ignored_at": None,
+        },
+        {
+            "id": "s2",
+            "title": "tasks-acme",
+            "state": "archived",
+            "profile": "zeta",
+            "created_at": "2026-12-18T09:00:00Z",
+            "tool": "worklog",
+            "snoozed_until": "2026-12-20T09:00:00Z",
+            "ignored_at": "2026-12-19T09:00:00Z",
+        },
     ]
 
 
@@ -266,7 +295,7 @@ def test_parse_sessions_empty_list_is_no_sessions() -> None:
     assert model.parse_sessions("[]") == []
 
 
-SESSION_FIELDS = ("id", "title", "state", "profile", "created_at")
+SESSION_FIELDS = ("id", "title", "state", "profile", "created_at", "tool")
 
 
 def session_without(key: str) -> dict:
@@ -317,6 +346,67 @@ def test_live_session_picks_the_newest_by_parsed_time_whatever_the_order(older: 
     noise = [session_json(id="other", profile="zeta", created_at="2026-12-19T00:00:00Z")]
     assert model.live_session(parse_sessions_of(old, new, *noise), "acme", "tasks-acme") == "new"
     assert model.live_session(parse_sessions_of(*noise, new, old), "acme", "tasks-acme") == "new"
+
+
+def worklog_session(**overrides: object) -> dict:
+    return session_json(**{"tool": "worklog", "title": "Worklog", **overrides})
+
+
+def worklog_to_open_of(*sessions: dict) -> object:
+    return model.worklog_to_open(parse_sessions_of(*sessions))
+
+
+@pytest.mark.parametrize(
+    "sessions",
+    [
+        pytest.param([], id="no-sessions"),
+        pytest.param([session_json(tool="claude")], id="only-other-tools"),
+        pytest.param([session_json(tool="claude", title="Worklog")], id="titled-worklog-but-another-tool"),
+    ],
+)
+def test_worklog_to_open_is_create_without_a_worklog_session(sessions: list[dict]) -> None:
+    assert worklog_to_open_of(*sessions) == "create"
+
+
+@pytest.mark.parametrize(
+    "sessions",
+    [
+        pytest.param([worklog_session(state="archived")], id="archived"),
+        pytest.param([worklog_session(state="trashed")], id="trashed"),
+        pytest.param([worklog_session(snoozed_until="2026-12-20T09:00:00Z")], id="snoozed"),
+        pytest.param([worklog_session(ignored_at="2026-12-19T09:00:00Z")], id="ignored"),
+        pytest.param(
+            [worklog_session(id="a", state="archived"), worklog_session(id="b", ignored_at="2026-12-19T09:00:00Z")],
+            id="several-all-set-aside",
+        ),
+    ],
+)
+def test_worklog_to_open_is_none_when_every_worklog_session_is_set_aside(sessions: list[dict]) -> None:
+    assert worklog_to_open_of(*sessions) is None
+
+
+@pytest.mark.parametrize(
+    ("older", "newer"),
+    [
+        pytest.param("2026-12-18T09:00:00Z", "2026-12-18T09:00:00.500000Z", id="fractional-seconds-sort-before-z"),
+        pytest.param("2026-12-18T10:00:00+05:00", "2026-12-18T08:00:00Z", id="offset-hides-an-earlier-utc-time"),
+    ],
+)
+def test_worklog_to_open_picks_the_newest_eligible_session_by_parsed_time_whatever_the_order(
+    older: str, newer: str
+) -> None:
+    old = worklog_session(id="old", created_at=older)
+    new = worklog_session(id="new", profile="zeta", created_at=newer)
+    skipped = [
+        worklog_session(id="archived", state="archived", created_at="2026-12-19T00:00:00Z"),
+        worklog_session(id="snoozed", snoozed_until="2026-12-20T09:00:00Z", created_at="2026-12-19T01:00:00Z"),
+        worklog_session(id="ignored", ignored_at="2026-12-19T09:00:00Z", created_at="2026-12-19T02:00:00Z"),
+        session_json(id="other-tool", tool="claude", created_at="2026-12-19T03:00:00Z"),
+    ]
+    for sessions in ([old, new, *skipped], [*skipped, new, old]):
+        picked = worklog_to_open_of(*sessions)
+        assert isinstance(picked, model.Session)
+        assert (picked.id, picked.profile) == ("new", "zeta")
 
 
 DUE_CASES = [
