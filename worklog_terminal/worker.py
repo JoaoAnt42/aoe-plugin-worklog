@@ -27,7 +27,6 @@ class StdinClosed(Exception):  # noqa: N818
 
 class Host:
     def __init__(self) -> None:
-        self._held = b""
         self._ids = itertools.count(1)
 
     def setting(self, key: str) -> object:

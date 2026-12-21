@@ -17,8 +17,6 @@ WAIT_SECONDS = 20
 QUIET_SECONDS = 1.0
 SETTLE_SECONDS = 0.25
 RETRY_SECONDS = "0.1"
-ERROR_REPLY = object()
-NO_VALUE_REPLY = object()
 BOOT = "boot-9"
 SWITCH_KEY = "open_on_start"
 STORED_KEY = "opened_boot"
@@ -133,7 +131,7 @@ class HostPlayer:
         worker: WorkerProcess,
         switch: tuple[object, ...] = (True,),
         store: dict | None = None,
-        faults: dict[str, list[str]] | None = None,
+        faults: dict[str, list[str | None]] | None = None,
     ) -> None:
         self.worker = worker
         self.switch = list(switch)
@@ -154,14 +152,9 @@ class HostPlayer:
         elif method == "config.get":
             assert params == {"key": SWITCH_KEY}
             value = self.switch.pop(0) if len(self.switch) > 1 else self.switch[0]
-            if value is ERROR_REPLY:
-                self.worker.reply_error(request)
-            elif value is NO_VALUE_REPLY:
-                self.worker.reply(request, {})
-            else:
-                if value is not True:
-                    self.aoe_runs_at_off_reads.append(len(self.worker.aoe_calls()))
-                self.worker.reply(request, {"value": value})
+            if value is not True:
+                self.aoe_runs_at_off_reads.append(len(self.worker.aoe_calls()))
+            self.worker.reply(request, {"value": value})
         elif method == "plugin.storage.get":
             assert params == {"key": STORED_KEY}
             self.worker.reply(request, {"value": self.store.get(STORED_KEY)})
@@ -271,8 +264,8 @@ def test_a_switch_that_cannot_be_read_is_logged_each_time_never_counts_as_a_try_
     start_worker: Callable[..., WorkerProcess],
 ) -> None:
     worker = start_worker()
-    unreadable = (ERROR_REPLY, NO_VALUE_REPLY, False, ERROR_REPLY, ERROR_REPLY, None, NO_VALUE_REPLY, ERROR_REPLY)
-    host = HostPlayer(worker, switch=(*unreadable, True))
+    reads = ["error", "no-value", None, "error", "error", None, "no-value", "error"]
+    host = HostPlayer(worker, switch=(False, None, True), faults={"config.get": reads})
     host.serve_until("plugin.storage.set")
     assert host.seen.count("config.get") == 9
     assert host.aoe_runs_at_off_reads == [0, 0]
