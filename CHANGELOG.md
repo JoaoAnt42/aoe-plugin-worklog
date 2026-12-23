@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/JoaoAnt42/aoe-plugin-worklog/compare/v0.5.0...v0.6.0) (2026-12-23)
+
+
+### Features
+
+* show the pull requests waiting for my review in a prs column ([#16](https://github.com/JoaoAnt42/aoe-plugin-worklog/issues/16)) ([179ac94](https://github.com/JoaoAnt42/aoe-plugin-worklog/commit/179ac945258f0b94bb56a7c5c7d155ff08266569))
+
 ## [0.5.0](https://github.com/JoaoAnt42/aoe-plugin-worklog/compare/v0.4.0...v0.5.0) (2026-12-21)
 
 
