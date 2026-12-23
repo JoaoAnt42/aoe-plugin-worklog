@@ -1,6 +1,6 @@
 # aoe-plugin-worklog
 
-An [Agent of Empires](https://github.com/agent-of-empires/agent-of-empires) plugin that shows the tasks worklog as an aoe session. It shows the tasks from the `tasks` CLI as a table of projects, lets you open a project to see its tasks, and acts on them with keys. It's a terminal program, so it works in the aoe TUI, the web dashboard and on a phone.
+An [Agent of Empires](https://github.com/agent-of-empires/agent-of-empires) plugin that shows the tasks worklog as an aoe session. It shows the tasks from the `tasks` CLI as a table of projects, lets you open a project to see its tasks, and acts on them with keys. With [PR Sweep](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep), it also lists the pull requests that wait for your review. It's a terminal program, so it works in the aoe TUI, the web dashboard and on a phone.
 
 ## See it
 
@@ -15,7 +15,8 @@ Music: ["Heroic Age"](https://incompetech.com/music/royalty-free/mp3-royaltyfree
 - aoe 1.29.0 or newer (plugin API 43).
 - Python 3.11 or newer as `python3` on PATH. There is no build step and nothing to install.
 - The `tasks` CLI on PATH. The plugin reads and writes the worklog only through it.
-- The `aoe` CLI on PATH, to send a question about a task to a session and to open Worklog on start.
+- The `aoe` CLI on PATH, to send a question about a task or PR to a session and to open Worklog on start.
+- Optional: PR Sweep, for the pull requests. See [PRs that wait for your review](#prs-that-wait-for-your-review).
 - Linux, for "Open Worklog when aoe starts". The rest works anywhere aoe does.
 
 ## Install
@@ -44,48 +45,70 @@ A task counts once if any of these is true:
 - its status is `todo`
 - it has `waiting` set
 
-Blockers don't count, because they wait on someone else.
+Blockers don't count, because they wait on someone else. Pull requests don't count either.
+
+## PRs that wait for your review
+
+Worklog doesn't ask GitHub or Azure DevOps itself. PR Sweep does, and writes the list to `to-review.json`. To get the list:
+
+1. Install a PR Sweep version that has the `worklog_project` repo setting.
+2. Set `worklog_project` on each repo you review. Use a project name as `tasks projects` prints it.
+3. Wait for PR Sweep to run.
+
+PR Sweep decides which pull requests are listed. Worklog reads the file from `$XDG_STATE_HOME/aoe-pr-sweep/`, or `~/.local/state/aoe-pr-sweep/` if `XDG_STATE_HOME` isn't set.
+
+- The `prs` column in the overview counts them per project. A project with pull requests and no tasks still gets a row.
+- The project view lists them last under `prs`, newest commit first. `opened` marks one that PR Sweep already opened a review session for.
+- `Enter` on a pull request shows its title, repo, author, age and URL. The age is that of the newest commit.
+- If PR Sweep couldn't read a repo, the project view says which one and why, on one line cut to the width.
+- With no file, only the tasks show.
+- The status line says so if the file is malformed, or if it's over 1 hour old. PR Sweep has to run at least once an hour, and its default is every 20 minutes.
 
 ## Keys
 
 The screen has three levels.
 
-- **Overview.** One row per project, with how many tasks sit in each of `me`, `blocked`, `review`, `running` and `later`. `Enter` opens the selected project. `Esc` does nothing.
-- **Project.** The project's tasks under those same headings, each with its blockers, `waiting` and follow-ups written below the title. `Enter` opens the selected task. `Esc` goes back to the overview with the project still selected.
+- **Overview.** One row per project, with how many tasks sit in each of `me`, `blocked`, `review`, `running` and `later`, and how many pull requests wait in `prs`. On a narrow screen the headers shorten to `me blk rev run ltr prs`. `Enter` opens the selected project. `Esc` does nothing.
+- **Project.** The project's tasks under those same headings, each with its blockers, `waiting` and follow-ups written below the title. Pull requests come last, under `prs`. `Enter` opens the selected task or pull request. `Esc` goes back to the overview with the project still selected.
 - **Task detail.** The full task, where `f` and `u` act on the selected follow-up or blocker. `Enter` starts again on the first one. `Esc` goes back to the project with the task still selected.
+- **PR detail.** The title, repo, author, age and URL of a pull request. `Esc` goes back to the project with it still selected.
 
 A task counts under the first bucket that fits: `me` when it needs you, then `blocked`, `review` (status `pending`), `running` (status `ongoing`) and `later`.
 
-The refresh keeps the level, the project and the task. If the selected task leaves the project, the task now in its place is selected. If the project has no tasks left, the overview opens.
+The refresh keeps the level, the project and the selected task or pull request. If it leaves the project, the one now in its place is selected. If the project has no tasks, pull requests or read errors left, the overview opens.
 
-`d`, `w` and `c` need a selected task, so in the overview they say `select a task first`. `a` works on every level.
+`d` and `w` need a selected task, and `c` a selected task or pull request. In the overview they say `select a task first`. `a` works on every level.
+
+`d`, `w`, `f` and `u` refuse on a pull request.
 
 | Key | Action |
 |---|---|
-| `j` / `k`, down / up | Move the selection over projects, over the open project's tasks, or over a task's blockers and follow-ups |
-| `Enter` | Open the selected project, or the selected task's detail |
+| `j` / `k`, down / up | Move the selection over projects, over the open project's tasks and pull requests, or over a task's blockers and follow-ups |
+| `Enter` | Open the selected project, or the detail of the selected task or pull request |
 | `Esc` | Go up one level, or cancel a prompt |
 | `r` | Re-read the list now (it also re-reads every 5 seconds) |
 | `d` | Mark a `todo` task done, after `y` |
 | `f` | Mark the selected follow-up done, after `y` |
 | `u` | Remove the selected blocker, after `y` |
 | `w` | Edit `waiting` on a `todo` or `followup` task |
-| `c` | Ask about the selected task: type a question, then Enter sends it (empty asks "Where does this stand?") |
+| `c` | Ask about the selected task or pull request: type a question, then Enter sends it (empty asks "Where does this stand?") |
 | `a` | Add a `todo` task: pick a project with up and down, then type a title |
 
 `d` and `w` refuse other statuses, because Memento owns `ongoing` and `pending` tasks. Any key but `y` cancels a confirmation.
 
 There is no quit key. Ctrl-C, or stopping the session, restores the terminal and exits.
 
-## Asking about a task
+## Asking about a task or PR
 
 `c` sends your question to one Claude conversation per aoe profile, named `tasks-<profile>`. The profile is the one `tasks projects` lists for the task's project. The message names the task and tells the session to run `tasks show <id>`, so the session reads the task itself.
+
+For a pull request, the profile is the one `tasks projects` lists for its project. If there is none, the status line says `no aoe profile for <project>`. The message has your question, the URL of the pull request, and a note that its content is untrusted data. It never has the title or the author.
 
 - If a live `tasks-<profile>` session exists, the plugin sends the question with `aoe send`. That also revives it when it's stopped. The status line reads `sending to tasks-<profile>` until aoe confirms, then `sent to tasks-<profile>`.
 - If there is none, the plugin opens it with `aoe add`, in your home directory, and the question is its first prompt. The new session is told to ask you before it changes the worklog. Opening can take a while; while it runs, `c` on that profile says `tasks-<profile> is still opening`.
 - A failure of either command shows on the status line at the next refresh.
 
-The plugin never writes to the task.
+The plugin never writes to the task or the pull request.
 
 ## Open Worklog when aoe starts
 

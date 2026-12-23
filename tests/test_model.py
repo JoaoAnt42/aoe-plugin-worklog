@@ -233,7 +233,7 @@ def test_profile_of_picks_the_subproject_row_then_the_project_row(
     project: str, subproject: str | None, expected: str | None
 ) -> None:
     task = parse_one(project=project, subproject=subproject)
-    assert model.profile_of(task, profile_rows()) == expected
+    assert model.profile_of(task.project, task.subproject, profile_rows()) == expected
 
 
 def session_json(**overrides: object) -> dict:

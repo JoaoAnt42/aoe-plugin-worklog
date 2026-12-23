@@ -6,15 +6,18 @@ from worklog_terminal import model
 from worklog_terminal.text import cells, clean, fit, pad, tail, wrap
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Sequence
     from datetime import datetime
 
-    from worklog_terminal.model import Task, ViewState
+    from worklog_terminal.model import Listing, PullRequest, Task, ViewState
 
 SELECTED = ">"
 UNSELECTED = " "
 DETAIL_INDENT = "      "
 LINK_PREFIX = "link: "
+COLUMNS = (*model.BUCKETS, "prs")
+SHORT_COLUMNS = ("me", "blk", "rev", "run", "ltr", "prs")
+MIN_PROJECT_ROOM = 10
 
 Body = tuple[list[str], list[str], tuple[int, int] | None]
 
@@ -25,22 +28,26 @@ def _needs_you_line(count: int) -> str:
     return f"{count} needs you" if count == 1 else f"{count} need you"
 
 
-def _counts(values: Iterable[str]) -> str:
-    return "".join(f" {value:>{len(name)}}" for name, value in zip(model.BUCKETS, values, strict=True))
+def _counts(names: Sequence[str], values: Iterable[str]) -> str:
+    return "".join(f" {value:>{len(name)}}" for name, value in zip(names, values, strict=True))
 
 
-def _overview(view: ViewState, tasks: list[Task], cols: int, now: datetime) -> Body:
-    groups = model.grouped(tasks, now)
+def _overview(view: ViewState, tasks: list[Task], cols: int, now: datetime, listings: Sequence[Listing]) -> Body:
+    groups = model.grouped(tasks, now, listings)
     if not groups:
         return [], ["no tasks"], None
-    labels = _counts(model.BUCKETS)
+    names = COLUMNS
+    if cols - 2 - cells(_counts(names, names)) < MIN_PROJECT_ROOM:
+        names = SHORT_COLUMNS
+    labels = _counts(names, names)
     room = max(cols - 2 - cells(labels), 0)
     header = f"{UNSELECTED} {pad('project', room)}{labels}"
-    lines = [
-        f"{SELECTED if project == view.project else UNSELECTED} {pad(clean(project), room)}"
-        f"{_counts([str(len(found)) if found else '·' for found in buckets.values()])}"
-        for project, buckets in groups.items()
-    ]
+    lines = []
+    for project, buckets in groups.items():
+        sizes = [*map(len, buckets.values()), len(model.waiting_prs(listings, project))]
+        arrow = SELECTED if project == view.project else UNSELECTED
+        counts = _counts(names, [str(size) if size else "·" for size in sizes])
+        lines.append(f"{arrow} {pad(clean(project), room)}{counts}")
     focus = next((index for index, project in enumerate(groups) if project == view.project), None)
     return [header], lines, None if focus is None else (focus, 1)
 
@@ -52,11 +59,21 @@ def _task_lines(task: Task, cols: int, now: datetime) -> list[str]:
     entries += [
         f"{clean(f.when)}: {clean(f.what)}" + (" [due]" if model.is_due(f, now) else "") for f in task.followups
     ]
+    return _indented(entries, cols)
+
+
+def _indented(entries: Iterable[str], cols: int) -> list[str]:
     return [DETAIL_INDENT + row for entry in entries for row in wrap(entry, cols - len(DETAIL_INDENT))]
 
 
-def _project_view(view: ViewState, tasks: list[Task], cols: int, now: datetime) -> Body:
-    buckets = model.grouped(tasks, now).get(view.project or "", {})
+def _byline(repo: str, pr: PullRequest) -> str:
+    mark = " · opened" if pr.opened else ""
+    return f"{clean(repo)} · {clean(pr.author)}{mark}"
+
+
+def _project_view(view: ViewState, tasks: list[Task], cols: int, now: datetime, listings: Sequence[Listing]) -> Body:
+    project = view.project or ""
+    buckets = model.grouped(tasks, now).get(project, {})
     lines: list[str] = []
     span: tuple[int, int] | None = None
     for name in model.BUCKETS:
@@ -72,6 +89,21 @@ def _project_view(view: ViewState, tasks: list[Task], cols: int, now: datetime) 
             lines.extend(_task_lines(task, cols, now))
             if task.id == view.selected:
                 span = (start, len(lines) - start)
+    prs = model.waiting_prs(listings, project)
+    if prs:
+        lines.append(f"  prs ({len(prs)})")
+    for repo, pr in prs:
+        start = len(lines)
+        arrow = SELECTED if pr.url == view.selected else UNSELECTED
+        lines.append(f"{arrow}   {clean(pr.title)}")
+        lines.extend(_indented([_byline(repo, pr)], cols))
+        if pr.url == view.selected:
+            span = (start, len(lines) - start)
+    lines.extend(
+        DETAIL_INDENT + fit(f"could not read {clean(r.repo)}: {clean(r.error)}", cols - len(DETAIL_INDENT))
+        for r in listings
+        if r.project == project and r.error is not None
+    )
     return [clean(view.project)], lines or ["no tasks"], span
 
 
@@ -103,6 +135,13 @@ def _detail(view: ViewState, task: Task, cols: int, now: datetime) -> Body:
     return [], lines, None if focus is None else (focus, 1)
 
 
+def _pr_detail(repo: str, pr: PullRequest, cols: int, now: datetime) -> Body:
+    days = max((now - pr.committed_at).days, 0)
+    age = f"newest commit {days} day{'' if days == 1 else 's'} ago"
+    entries = [clean(pr.title), _byline(repo, pr), age, clean(pr.url)]
+    return [], _indented(entries, cols), None
+
+
 def _focus(span: tuple[int, int] | None, height: int) -> int | None:
     if span is None:
         return None
@@ -127,15 +166,21 @@ def _last_row(view: ViewState, cols: int) -> str:
     return prompt + tail(clean(view.prompt_text), room)
 
 
-def frame(view: ViewState, tasks: list[Task], cols: int, rows: int, now: datetime) -> list[str]:
+def frame(  # noqa: PLR0913, PLR0917
+    view: ViewState, tasks: list[Task], cols: int, rows: int, now: datetime, listings: Sequence[Listing] = ()
+) -> list[str]:
     needs = _needs_you_line(model.count(tasks, now))
-    task = next((t for t in tasks if t.id == view.selected), None) if view.project_open and view.detail else None
+    opened = view.project_open and view.detail
+    task = next((t for t in tasks if t.id == view.selected), None) if opened else None
+    found = model.find_pr(listings, view.project, view.selected) if opened else None
     if task:
         fixed, lines, span = _detail(view, task, cols, now)
+    elif found:
+        fixed, lines, span = _pr_detail(*found, cols, now)
     elif view.project_open:
-        fixed, lines, span = _project_view(view, tasks, cols, now)
+        fixed, lines, span = _project_view(view, tasks, cols, now, listings)
     else:
-        fixed, lines, span = _overview(view, tasks, cols, now)
+        fixed, lines, span = _overview(view, tasks, cols, now, listings)
     height = max(rows - 2, 0)
     room = max(height - len(fixed), 0)
     body = [*fixed, *_window(lines, _focus(span, room), room)][:height]
