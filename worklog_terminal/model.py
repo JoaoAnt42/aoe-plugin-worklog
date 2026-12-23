@@ -4,9 +4,12 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from worklog_terminal.text import clean
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 BUCKETS = ("me", "blocked", "review", "running", "later")
 
@@ -75,6 +78,23 @@ class Session:
     tool: str
     snoozed_until: str | None
     ignored_at: str | None
+
+
+@dataclass(frozen=True)
+class PullRequest:
+    url: str
+    title: str
+    author: str
+    committed_at: datetime
+    opened: bool
+
+
+@dataclass(frozen=True)
+class Listing:
+    repo: str
+    project: str
+    error: str | None
+    prs: tuple[PullRequest, ...]
 
 
 def _load_list(raw: str) -> list[object] | ParseError:
@@ -182,6 +202,42 @@ def parse_projects(raw: str) -> list[Project] | ParseError:
         return ParseError(str(error))
 
 
+def _pull_request(item: dict[str, object]) -> PullRequest:
+    try:
+        committed_at = datetime.fromisoformat(_text(item, "committed_at"))
+    except ValueError as error:
+        raise _InvalidError("committed_at is not a time") from error
+    if committed_at.tzinfo is None:
+        raise _InvalidError("committed_at has no time zone")
+    opened = item.get("opened")
+    if not isinstance(opened, bool):
+        raise _InvalidError("opened is missing or not a bool")
+    return PullRequest(_text(item, "url"), _text(item, "title"), _text(item, "author"), committed_at, opened)
+
+
+def _listing(item: dict[str, object]) -> Listing:
+    return Listing(
+        _text(item, "repo"),
+        _text(item, "project"),
+        _optional_text(item, "error"),
+        tuple(_pull_request(pr) for pr in _objects(item, "prs")),
+    )
+
+
+def parse_to_review(raw: str) -> list[Listing] | ParseError:
+    try:
+        return [_listing(item) for item in _objects(_as_object(json.loads(raw)), "repos")]
+    except json.JSONDecodeError as error:
+        return ParseError(f"not json: {error}")
+    except _InvalidError as error:
+        return ParseError(str(error))
+
+
+def waiting_prs(listings: Sequence[Listing], project: str) -> list[PullRequest]:
+    found = [pr for listing in listings if listing.project == project for pr in listing.prs]
+    return sorted(found, key=lambda pr: (pr.committed_at, pr.url), reverse=True)
+
+
 def profile_of(task: Task, projects: list[Project]) -> str | None:
     subproject = task.subproject or ""
     rows = [p for p in projects if p.project == task.project]
@@ -260,7 +316,7 @@ def count(tasks: list[Task], now: datetime) -> int:
 
 @dataclass(frozen=True)
 class ViewState:
-    selected: int | None = None
+    selected: int | str | None = None
     detail: bool = False
     detail_index: int = 0
     prompt: str | None = None
@@ -310,10 +366,11 @@ def _order(name: str, tasks: list[Task]) -> list[Task]:
     return sorted(tasks, key=lambda t: t.id)
 
 
-def grouped(tasks: list[Task], now: datetime) -> dict[str, dict[str, list[Task]]]:
+def grouped(tasks: list[Task], now: datetime, listings: Sequence[Listing] = ()) -> dict[str, dict[str, list[Task]]]:
+    listed = {listing.project for listing in listings if listing.prs or listing.error is not None}
     groups: dict[str, dict[str, list[Task]]] = {
         project: {name: [] for name in BUCKETS}
-        for project in sorted({t.project for t in tasks}, key=lambda p: (p.casefold(), p))
+        for project in sorted(listed | {t.project for t in tasks}, key=lambda p: (p.casefold(), p))
     }
     for task in tasks:
         groups[task.project][bucket(task, now)].append(task)

@@ -8,7 +8,8 @@ import sys
 import termios
 import time
 import tty
-from datetime import datetime
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from worklog_terminal import keys, screen, tasks_cli
@@ -45,6 +46,16 @@ def _now() -> datetime:
     return datetime.now().astimezone()
 
 
+def _read_to_review() -> tuple[str, datetime] | None:
+    base = os.environ.get("XDG_STATE_HOME")
+    state = Path(base) if base else Path.home() / ".local" / "state"
+    try:
+        with (state / "aoe-pr-sweep" / "to-review.json").open(encoding="utf-8") as file:
+            return file.read(), datetime.fromtimestamp(os.fstat(file.fileno()).st_mtime, UTC)
+    except FileNotFoundError:
+        return None
+
+
 def _stop(_signum: int, _frame: FrameType | None) -> None:
     raise SystemExit(0)
 
@@ -56,7 +67,7 @@ def _loop(app: App, wake: int) -> None:
     refresh_at = time.monotonic() + REFRESH_SECONDS
     while True:
         size = os.get_terminal_size()
-        rows = screen.frame(app.view, app.tasks, size.columns, size.lines, _now())
+        rows = screen.frame(app.view, app.tasks, size.columns, size.lines, _now(), app.listings)
         if last != ((size.columns, size.lines), rows):
             last = (size.columns, size.lines), rows
             _write("\x1b[H" + "\r\n".join(rows))
@@ -104,6 +115,7 @@ def main() -> int:
             now=_now,
             run_aoe=_discarding_typeahead("aoe"),
             spawn=tasks_cli.spawn,
+            read_to_review=_read_to_review,
         )
         _loop(app, wake)
     finally:
