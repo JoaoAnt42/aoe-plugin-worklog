@@ -62,7 +62,7 @@ PR Sweep decides which pull requests are listed. Worklog reads the file from `$X
 - `Enter` on a pull request shows its title, repo, author, age and URL. The age is that of the newest commit.
 - If PR Sweep couldn't read a repo, the project view says which one and why, on one line cut to the width.
 - With no file, only the tasks show.
-- The status line says so if the file is malformed, or if it's over 1 hour old.
+- The status line says so if the file is malformed, or if it's over 1 hour old. PR Sweep has to run at least once an hour, and its default is every 20 minutes.
 
 ## Keys
 
