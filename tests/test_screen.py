@@ -1,15 +1,21 @@
+import inspect
+import json
 import re
+import tomllib
 import unicodedata
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
 from worklog_terminal import model, screen, text
+from worklog_terminal.app import App
+from worklog_terminal.tasks_cli import Outcome
 
 NOW = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
 HOSTILE = "a\x1b[2J\x1b]0;title\x07\x1bPx\x1b\\\x9b5mb\u202ec\r\nd\x00\u200b"
 HOSTILE_PROJECT = f"Acme{HOSTILE}"
-HEADING = re.compile(r"^\s*((?:me|blocked|review|running|later) \(\d+\))\s*$")
+HEADING = re.compile(r"^\s*((?:me|blocked|review|running|later|prs) \(\d+\))\s*$")
 BLOCKER = model.Blocker(id=1, who="Ana", what="review", since="2026-12-01")
 LONG = " ".join(f"word{n}" for n in range(30))
 SIZES = (
@@ -131,17 +137,17 @@ def test_overview_has_a_header_and_one_aligned_count_row_per_project_sorted_igno
     ]
     rows = render(tasks, view_at("overview", project="beta"), cols=80, rows=20)
     header = rows[1]
-    assert header.split() == ["project", "me", "blocked", "review", "running", "later"]
+    assert header.split() == ["project", "me", "blocked", "review", "running", "later", "prs"]
     header_ends = [m.end() for m in re.finditer(r"\S+", header)][1:]
     body = rows[2:5]
     assert [row[1:].split()[0] for row in body] == ["Acme", "beta", "Zeta"]
     assert [row[1:].split()[1:] for row in body] == [
-        ["1", "1", "·", "13", "·"],
-        ["·", "3", "·", "·", "2"],
-        ["·", "·", "1", "·", "·"],
+        ["1", "1", "·", "13", "·", "·"],
+        ["·", "3", "·", "·", "2", "·"],
+        ["·", "·", "1", "·", "·", "·"],
     ]
     for row in body:
-        assert [m.end() for m in re.finditer(r"\S+", row)][-5:] == header_ends
+        assert [m.end() for m in re.finditer(r"\S+", row)][-6:] == header_ends
     assert [row[0] for row in body] == [" ", ">", " "]
     assert "web" not in "\n".join(rows)
 
@@ -151,11 +157,11 @@ def test_overview_cuts_a_long_project_name_before_any_count() -> None:
     rows = render(
         bucketed(name, 1, me=1, blocked=2, review=3, running=4, later=5), view_at("overview", project=name), cols=50
     )
-    assert rows[1].split() == ["project", "me", "blocked", "review", "running", "later"]
+    assert rows[1].split() == ["project", "me", "blocked", "review", "running", "later", "prs"]
     tokens = rows[2][1:].split()
     assert tokens[0].startswith("Pxx")
     assert tokens[0].endswith("…")
-    assert tokens[1:] == ["1", "2", "3", "4", "5"]
+    assert tokens[1:] == ["1", "2", "3", "4", "5", "·"]
 
 
 def test_project_view_names_the_project_then_lists_each_non_empty_bucket_with_its_task_rows() -> None:
@@ -454,3 +460,111 @@ def test_wrap_breaks_at_word_boundaries_and_drops_the_space_it_broke_on() -> Non
     assert text.wrap("aaa bbb", 7) == ["aaa bbb"]
     assert text.wrap("aaaaa  bbbb", 5) == ["aaaaa", "bbbb"]
     assert text.wrap(text.clean("aaaa bbb.\tccc ddd eee"), 10) == ["aaaa bbb.", "ccc ddd", "eee"]
+
+
+PR_URL = "https://github.com/acme/app/pull/"
+MANIFEST = tomllib.loads((Path(__file__).parents[1] / "aoe-plugin.toml").read_text())
+WAITING = re.compile(MANIFEST["agent_integrations"][0]["detection"]["pane"][0]["regex"])
+
+
+def listed(
+    number: int,
+    title: str,
+    committed_at: str = "2026-12-17T10:00:00+00:00",
+    *,
+    author: str = "bea",
+    opened: bool = False,
+) -> dict:
+    return {
+        "url": f"{PR_URL}{number}",
+        "title": title,
+        "author": author,
+        "committed_at": committed_at,
+        "opened": opened,
+    }
+
+
+def repo(name: str, project: str, *prs: dict, error: str | None = None) -> dict:
+    return {"repo": name, "project": project, "error": error, "prs": list(prs)}
+
+
+def listings_of(*repos: dict) -> list:
+    assert "read_to_review" in inspect.signature(App).parameters, "App has no read_to_review seam"
+
+    def run(argv: list[str]) -> Outcome:
+        return Outcome(ok=True, stdout="[]", error="")
+
+    app = App(
+        run=run,
+        now=lambda: NOW,
+        run_aoe=run,
+        spawn=run,
+        read_to_review=lambda: (json.dumps({"repos": list(repos)}), NOW),
+    )
+    app.reload()
+    return app.listings
+
+
+def test_overview_counts_prs_per_project_and_gives_a_row_to_one_with_only_prs_or_a_read_error() -> None:
+    listings = listings_of(
+        repo("acme/app", "Acme", listed(1, "one"), listed(2, "two")),
+        repo("acme/web", "Acme", listed(3, "three")),
+        repo("beta/app", "beta", listed(4, "four")),
+        repo("gone/app", "Gone", error="boom"),
+    )
+    tasks = [*bucketed("Zeta", 100, review=1), *bucketed("Acme", 1, me=1)]
+    rows = screen.frame(view_at("overview", project="beta"), tasks, 80, 20, NOW, listings)
+    assert rows[1].split() == ["project", "me", "blocked", "review", "running", "later", "prs"]
+    body = [row[1:].split() for row in rows[2:6]]
+    assert body[0] == ["Acme", "1", "·", "·", "·", "·", "3"]
+    assert body[1] == ["beta", "·", "·", "·", "·", "·", "1"]
+    assert body[2][:6] == ["Gone", "·", "·", "·", "·", "·"]
+    assert body[3] == ["Zeta", "·", "·", "1", "·", "·", "·"]
+
+
+def test_project_view_lists_prs_last_newest_first_marks_the_opened_one_and_names_the_unread_repo() -> None:
+    listings = listings_of(
+        repo(
+            "acme/app",
+            "Acme",
+            listed(1, "Oldest change", "2026-12-01T10:00:00+00:00"),
+            listed(2, "Newest change", "2026-12-17T10:00:00+00:00"),
+        ),
+        repo("acme/web", "Acme", listed(3, "Middle change", "2026-12-10T10:00:00+00:00", opened=True)),
+        repo("acme/locked", "Acme", error="boom"),
+        repo("zeta/app", "Zeta", listed(4, "Elsewhere change")),
+    )
+    tasks = [make_task(1, status="todo"), make_task(6, status="followup")]
+    view = model.ViewState(project="Acme", project_open=True, selected=f"{PR_URL}3")
+    rows = screen.frame(view, tasks, 200, 40, NOW, listings)
+    assert outline(rows)[:5] == ["me (1)", 1, "later (1)", 6, "prs (3)"]
+
+    def at(part: str) -> int:
+        return next(index for index, row in enumerate(rows) if part in row)
+
+    assert at("prs (3)") < at("Newest change") < at("Middle change") < at("Oldest change")
+    opened = [index for index, row in enumerate(rows) if "opened" in row]
+    assert opened
+    assert all(at("Middle change") <= index < at("Oldest change") for index in opened)
+    assert any("acme/locked" in row for row in rows)
+    assert "Elsewhere change" not in "\n".join(rows)
+    marked = [row for row in rows if row.startswith(">")]
+    assert len(marked) == 1
+    assert "Middle change" in marked[0]
+
+
+def test_prs_never_change_the_needs_you_count_or_draw_a_line_that_reads_as_waiting() -> None:
+    prs = [
+        listed(1, "1 needs you", author="2 need you"),
+        listed(2, "x\r\n3 need you", author="bea\n4 needs you"),
+        *(listed(10 + n, f"{'w' * n} 1 needs you", author=f"{'w' * n} 1 needs you") for n in range(1, 60)),
+    ]
+    listings = listings_of(repo("acme/app", "Acme", *prs))
+    tasks = [make_task(1, status="todo")]
+    views = [view_at("overview"), view_at("project", 1)]
+    assert "1 needs you" in "\n".join(screen.frame(views[1], tasks, 200, 400, NOW, listings)[1:])
+    for view in views:
+        for cols in range(11, 81):
+            rows = screen.frame(view, tasks, cols, 400, NOW, listings)
+            assert rows[0].startswith("1 needs you")
+            assert [index for index, row in enumerate(rows) if WAITING.search(row)] == [0], cols
