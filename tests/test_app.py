@@ -1308,8 +1308,8 @@ def test_with_no_prs_to_list_the_tasks_show_with_an_empty_prs_column_and_no_stat
     assert app.view.status == ""
 
 
-def one_pr(**fields: object) -> str:
-    return json.dumps({"repos": [repo("beta/app", "Beta", {**listed(NEW_PR, 17), **fields})]})
+def one_pr(**fields: object) -> str | None:
+    return FakeToReview(repo("beta/app", "Beta", {**listed(NEW_PR, 17), **fields})).text
 
 
 @pytest.mark.parametrize(
