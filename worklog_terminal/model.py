@@ -233,21 +233,20 @@ def parse_to_review(raw: str) -> list[Listing] | ParseError:
         return ParseError(str(error))
 
 
-def waiting_prs(listings: Sequence[Listing], project: str) -> list[PullRequest]:
-    found = [pr for listing in listings if listing.project == project for pr in listing.prs]
-    return sorted(found, key=lambda pr: (pr.committed_at, pr.url), reverse=True)
+def waiting_prs(listings: Sequence[Listing], project: str) -> list[tuple[str, PullRequest]]:
+    found: dict[str, tuple[str, PullRequest]] = {}
+    for listing in listings:
+        if listing.project == project:
+            for pr in listing.prs:
+                found.setdefault(pr.url, (listing.repo, pr))
+    return sorted(found.values(), key=lambda pair: (pair[1].committed_at, pair[1].url), reverse=True)
 
 
 def find_pr(listings: Sequence[Listing], project: str | None, url: int | str | None) -> tuple[str, PullRequest] | None:
-    matches = ((ls.repo, pr) for ls in listings if ls.project == project for pr in ls.prs if pr.url == url)
-    return next(matches, None)
+    return next((pair for pair in waiting_prs(listings, project or "") if pair[1].url == url), None)
 
 
-def profile_of(task: Task, projects: list[Project]) -> str | None:
-    return profile_for(task.project, task.subproject, projects)
-
-
-def profile_for(project: str, subproject: str | None, projects: list[Project]) -> str | None:
+def profile_of(project: str, subproject: str | None, projects: list[Project]) -> str | None:
     subproject = subproject or ""
     rows = [p for p in projects if p.project == project]
     row = next((p for p in rows if p.subproject == subproject), None)

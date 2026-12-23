@@ -16,6 +16,8 @@ UNSELECTED = " "
 DETAIL_INDENT = "      "
 LINK_PREFIX = "link: "
 COLUMNS = (*model.BUCKETS, "prs")
+SHORT_COLUMNS = ("me", "blk", "rev", "run", "ltr", "prs")
+MIN_PROJECT_ROOM = 10
 
 Body = tuple[list[str], list[str], tuple[int, int] | None]
 
@@ -26,22 +28,25 @@ def _needs_you_line(count: int) -> str:
     return f"{count} needs you" if count == 1 else f"{count} need you"
 
 
-def _counts(values: Iterable[str]) -> str:
-    return "".join(f" {value:>{len(name)}}" for name, value in zip(COLUMNS, values, strict=True))
+def _counts(names: Sequence[str], values: Iterable[str]) -> str:
+    return "".join(f" {value:>{len(name)}}" for name, value in zip(names, values, strict=True))
 
 
 def _overview(view: ViewState, tasks: list[Task], cols: int, now: datetime, listings: Sequence[Listing]) -> Body:
     groups = model.grouped(tasks, now, listings)
     if not groups:
         return [], ["no tasks"], None
-    labels = _counts(COLUMNS)
+    names = COLUMNS
+    if cols - 2 - cells(_counts(names, names)) < MIN_PROJECT_ROOM:
+        names = SHORT_COLUMNS
+    labels = _counts(names, names)
     room = max(cols - 2 - cells(labels), 0)
     header = f"{UNSELECTED} {pad('project', room)}{labels}"
     lines = []
     for project, buckets in groups.items():
         sizes = [*map(len, buckets.values()), len(model.waiting_prs(listings, project))]
         arrow = SELECTED if project == view.project else UNSELECTED
-        counts = _counts([str(size) if size else "·" for size in sizes])
+        counts = _counts(names, [str(size) if size else "·" for size in sizes])
         lines.append(f"{arrow} {pad(clean(project), room)}{counts}")
     focus = next((index for index, project in enumerate(groups) if project == view.project), None)
     return [header], lines, None if focus is None else (focus, 1)
@@ -59,6 +64,11 @@ def _task_lines(task: Task, cols: int, now: datetime) -> list[str]:
 
 def _indented(entries: Iterable[str], cols: int) -> list[str]:
     return [DETAIL_INDENT + row for entry in entries for row in wrap(entry, cols - len(DETAIL_INDENT))]
+
+
+def _byline(repo: str, pr: PullRequest) -> str:
+    mark = " · opened" if pr.opened else ""
+    return f"{clean(repo)} · {clean(pr.author)}{mark}"
 
 
 def _project_view(view: ViewState, tasks: list[Task], cols: int, now: datetime, listings: Sequence[Listing]) -> Body:
@@ -82,17 +92,18 @@ def _project_view(view: ViewState, tasks: list[Task], cols: int, now: datetime, 
     prs = model.waiting_prs(listings, project)
     if prs:
         lines.append(f"  prs ({len(prs)})")
-    repos = {pr.url: listing.repo for listing in listings for pr in listing.prs}
-    for pr in prs:
+    for repo, pr in prs:
         start = len(lines)
         arrow = SELECTED if pr.url == view.selected else UNSELECTED
-        mark = " · opened" if pr.opened else ""
         lines.append(f"{arrow}   {clean(pr.title)}")
-        lines.extend(_indented([f"{clean(repos[pr.url])} · {clean(pr.author)}{mark}"], cols))
+        lines.extend(_indented([_byline(repo, pr)], cols))
         if pr.url == view.selected:
             span = (start, len(lines) - start)
-    unread = [r for r in listings if r.project == project and r.error is not None]
-    lines.extend(_indented([f"could not read {clean(r.repo)}: {clean(r.error)}" for r in unread], cols))
+    lines.extend(
+        DETAIL_INDENT + fit(f"could not read {clean(r.repo)}: {clean(r.error)}", cols - len(DETAIL_INDENT))
+        for r in listings
+        if r.project == project and r.error is not None
+    )
     return [clean(view.project)], lines or ["no tasks"], span
 
 
@@ -125,10 +136,9 @@ def _detail(view: ViewState, task: Task, cols: int, now: datetime) -> Body:
 
 
 def _pr_detail(repo: str, pr: PullRequest, cols: int, now: datetime) -> Body:
-    mark = " · opened" if pr.opened else ""
     days = max((now - pr.committed_at).days, 0)
     age = f"newest commit {days} day{'' if days == 1 else 's'} ago"
-    entries = [clean(pr.title), f"{clean(repo)} · {clean(pr.author)}{mark}", age, clean(pr.url)]
+    entries = [clean(pr.title), _byline(repo, pr), age, clean(pr.url)]
     return [], _indented(entries, cols), None
 
 

@@ -1,4 +1,3 @@
-import inspect
 import json
 import re
 import tomllib
@@ -8,9 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.builders import repo
 from worklog_terminal import model, screen, text
-from worklog_terminal.app import App
-from worklog_terminal.tasks_cli import Outcome
 
 NOW = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
 HOSTILE = "a\x1b[2J\x1b]0;title\x07\x1bPx\x1b\\\x9b5mb\u202ec\r\nd\x00\u200b"
@@ -484,25 +482,10 @@ def listed(
     }
 
 
-def repo(name: str, project: str, *prs: dict, error: str | None = None) -> dict:
-    return {"repo": name, "project": project, "error": error, "prs": list(prs)}
-
-
-def listings_of(*repos: dict) -> list:
-    assert "read_to_review" in inspect.signature(App).parameters, "App has no read_to_review seam"
-
-    def run(argv: list[str]) -> Outcome:
-        return Outcome(ok=True, stdout="[]", error="")
-
-    app = App(
-        run=run,
-        now=lambda: NOW,
-        run_aoe=run,
-        spawn=run,
-        read_to_review=lambda: (json.dumps({"repos": list(repos)}), NOW),
-    )
-    app.reload()
-    return app.listings
+def listings_of(*repos: dict) -> list[model.Listing]:
+    parsed = model.parse_to_review(json.dumps({"repos": list(repos)}))
+    assert isinstance(parsed, list)
+    return parsed
 
 
 def test_overview_counts_prs_per_project_and_gives_a_row_to_one_with_only_prs_or_a_read_error() -> None:
@@ -561,10 +544,85 @@ def test_prs_never_change_the_needs_you_count_or_draw_a_line_that_reads_as_waiti
     ]
     listings = listings_of(repo("acme/app", "Acme", *prs))
     tasks = [make_task(1, status="todo")]
-    views = [view_at("overview"), view_at("project", 1)]
+    details = [model.ViewState(project="Acme", project_open=True, detail=True, selected=pr["url"]) for pr in prs]
+    views = [view_at("overview"), view_at("project", 1), *details]
     assert "1 needs you" in "\n".join(screen.frame(views[1], tasks, 200, 400, NOW, listings)[1:])
     for view in views:
         for cols in range(11, 81):
             rows = screen.frame(view, tasks, cols, 400, NOW, listings)
             assert rows[0].startswith("1 needs you")
             assert [index for index, row in enumerate(rows) if WAITING.search(row)] == [0], cols
+
+
+def test_a_pr_listed_twice_is_counted_and_shown_once() -> None:
+    twice = listed(2, "Twice listed")
+    listings = listings_of(
+        repo("acme/app", "Acme", twice, listed(1, "Older change", "2026-12-01T10:00:00+00:00"), twice),
+        repo("acme/fork", "Acme", twice),
+    )
+    overview = screen.frame(view_at("overview"), [], 80, 20, NOW, listings)
+    assert overview[2].split()[-1] == "2"
+    rows = screen.frame(model.ViewState(project="Acme", project_open=True), [], 80, 20, NOW, listings)
+    assert "prs (2)" in "\n".join(rows)
+    assert sum("Twice listed" in row for row in rows) == 1
+    assert [pr.url for _, pr in model.waiting_prs(listings, "Acme")] == [f"{PR_URL}2", f"{PR_URL}1"]
+
+
+def test_project_view_shows_each_pr_with_its_repo_and_author_and_why_a_repo_was_not_read() -> None:
+    listings = listings_of(
+        repo("acme/app", "Acme", listed(1, "one", author="cy")),
+        repo("acme/locked", "Acme", error="gh: no token"),
+    )
+    rows = screen.frame(model.ViewState(project="Acme", project_open=True), [], 80, 20, NOW, listings)
+    shown = [row.strip() for row in rows]
+    assert "acme/app · cy" in shown
+    assert "could not read acme/locked: gh: no token" in shown
+
+
+@pytest.mark.parametrize("cols", [20, 41, 80])
+def test_each_unread_repo_takes_one_line_cut_to_the_width(cols: int) -> None:
+    listings = listings_of(
+        repo("a/one", "Acme", error="; ".join(["a very long failure"] * 30)),
+        repo("a/two", "Acme", error="boom\nagain"),
+    )
+    rows = screen.frame(model.ViewState(project="Acme", project_open=True), [], cols, 6, NOW, listings)
+    body = [row.rstrip() for row in rows[2:-1] if row.strip()]
+    assert len(body) == 2
+    assert body[0].startswith("      could not")
+    assert body[0].endswith("…")
+    assert body[1].startswith("      could not")
+    assert all(text.cells(row) <= cols for row in body)
+
+
+@pytest.mark.parametrize(
+    ("cols", "header"),
+    [
+        (48, ["project", "me", "blocked", "review", "running", "later", "prs"]),
+        (47, ["project", "me", "blk", "rev", "run", "ltr", "prs"]),
+    ],
+)
+def test_overview_shortens_the_headers_when_project_names_would_get_under_ten_characters(
+    cols: int, header: list[str]
+) -> None:
+    name = "Abcdefghij"
+    tasks = bucketed(name, 1, me=1, blocked=2, review=3, running=4, later=5)
+    rows = screen.frame(view_at("overview", project=name), tasks, cols, 10, NOW)
+    assert rows[1].split() == header
+    assert rows[2][1:].split() == [name, "1", "2", "3", "4", "5", "·"]
+    ends = [match.end() for match in re.finditer(r"\S+", rows[1])][1:]
+    assert [match.end() for match in re.finditer(r"\S+", rows[2])][-6:] == ends
+
+
+@pytest.mark.parametrize(
+    ("committed_at", "age"),
+    [
+        ("2026-12-18T10:00:00+00:00", "newest commit 0 days ago"),
+        ("2026-12-17T10:00:00+00:00", "newest commit 1 day ago"),
+        ("2026-12-16T10:00:00+00:00", "newest commit 2 days ago"),
+    ],
+)
+def test_pr_detail_says_the_age_of_the_newest_commit_in_days(committed_at: str, age: str) -> None:
+    listings = listings_of(repo("acme/app", "Acme", listed(1, "one", committed_at)))
+    view = model.ViewState(project="Acme", project_open=True, detail=True, selected=f"{PR_URL}1")
+    rows = screen.frame(view, [], 80, 20, NOW, listings)
+    assert age in [row.strip() for row in rows]

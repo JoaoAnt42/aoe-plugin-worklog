@@ -1,5 +1,4 @@
 import copy
-import inspect
 import itertools
 import json
 import re
@@ -10,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.builders import repo
 from worklog_terminal import model, screen
 from worklog_terminal.app import App
 from worklog_terminal.tasks_cli import Outcome
@@ -1224,10 +1224,6 @@ def listed(url: str, day: int) -> dict:
     }
 
 
-def repo(name: str, project: str, *prs: dict, error: str | None = None) -> dict:
-    return {"repo": name, "project": project, "error": error, "prs": list(prs)}
-
-
 class FakeToReview:
     def __init__(self, *repos: dict, age: timedelta = timedelta()) -> None:
         self.text: str | None = json.dumps({"repos": list(repos)})
@@ -1240,7 +1236,6 @@ class FakeToReview:
 def open_listing_app(
     file: FakeToReview, fake: FakeTasks | None = None, aoe: FakeAoe | None = None, spawn: FakeSpawn | None = None
 ) -> App:
-    assert "read_to_review" in inspect.signature(App).parameters, "App has no read_to_review seam"
     app = App(
         run=fake or FakeTasks(),
         now=lambda: NOW,
@@ -1265,6 +1260,13 @@ def test_a_project_with_only_prs_opens_on_the_newest_and_moves_over_them() -> No
         app.key(key)
         walked.append(app.view.selected)
     assert walked == [OLD_PR, OLD_PR, NEW_PR, NEW_PR]
+
+
+def test_j_moves_past_a_pr_listed_twice() -> None:
+    twice = listed(NEW_PR, 17)
+    app = open_listing_app(FakeToReview(repo("beta/app", "Beta", twice, listed(OLD_PR, 10), twice)))
+    press(app, "j", "enter", "j")
+    assert app.view.selected == OLD_PR
 
 
 def test_a_project_with_only_a_read_error_opens_moves_and_names_the_repo() -> None:
@@ -1306,16 +1308,28 @@ def test_with_no_prs_to_list_the_tasks_show_with_an_empty_prs_column_and_no_stat
     assert app.view.status == ""
 
 
+def one_pr(**fields: object) -> str:
+    return json.dumps({"repos": [repo("beta/app", "Beta", {**listed(NEW_PR, 17), **fields})]})
+
+
 @pytest.mark.parametrize(
-    "content", ["{not json", json.dumps({"repos": [{"repo": "beta/app"}]})], ids=["not-json", "wrong-shape"]
+    ("content", "why"),
+    [
+        pytest.param("{not json", "not json", id="not-json"),
+        pytest.param(json.dumps({"repos": [{"repo": "beta/app"}]}), "project is missing", id="wrong-shape"),
+        pytest.param(one_pr(committed_at="yesterday"), "committed_at is not a time", id="bad-time"),
+        pytest.param(one_pr(committed_at="2026-12-17T10:00:00"), "committed_at has no time zone", id="naive-time"),
+        pytest.param(one_pr(opened="yes"), "opened is missing or not a bool", id="opened-not-a-bool"),
+    ],
 )
-def test_a_malformed_to_review_file_puts_one_line_on_the_status_row_and_keeps_the_tasks(content: str) -> None:
+def test_a_malformed_to_review_file_puts_one_line_on_the_status_row_and_keeps_the_tasks(content: str, why: str) -> None:
     file = FakeToReview()
     file.text = content
     fake = FakeTasks()
     app = open_listing_app(file, fake)
     status = app.view.status
-    assert status
+    assert status.startswith("to-review.json unreadable: ")
+    assert why in status
     assert "\n" not in status
     assert sorted(task.id for task in app.tasks) == [1, 2, 3, 4, 5, 6]
     assert not app.listings
@@ -1326,12 +1340,78 @@ def test_a_malformed_to_review_file_puts_one_line_on_the_status_row_and_keeps_th
     assert "tasks: database is locked" in app.view.status
 
 
-@pytest.mark.parametrize(("minutes", "says_so"), [(59, False), (61, True)], ids=["fresh", "stale"])
+@pytest.mark.parametrize(("minutes", "says_so"), [(59, False), (60, False), (61, True)], ids=["fresh", "hour", "stale"])
 def test_a_to_review_file_over_an_hour_old_says_so_and_still_lists_its_prs(minutes: int, says_so: bool) -> None:
     file = FakeToReview(repo("beta/app", "Beta", listed(NEW_PR, 17)), age=timedelta(minutes=minutes))
     app = open_listing_app(file)
-    assert bool(app.view.status) is says_so
+    assert app.view.status == ("to-review.json is over 1 hour old" if says_so else "")
     assert [row.split()[-1] for row in shown(app)[:-1] if "Beta" in row] == ["1"]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [PermissionError("permission denied"), UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")],
+    ids=["os-error", "not-utf-8"],
+)
+def test_a_to_review_file_that_cannot_be_read_says_why_and_keeps_the_tasks(failure: Exception) -> None:
+    def read() -> tuple[str, datetime] | None:
+        raise failure
+
+    app = App(run=FakeTasks(), now=lambda: NOW, run_aoe=FakeAoe(), spawn=FakeSpawn(), read_to_review=read)
+    app.reload()
+    assert app.view.status == f"to-review.json unreadable: {failure}"
+    assert sorted(task.id for task in app.tasks) == [1, 2, 3, 4, 5, 6]
+    assert not app.listings
+
+
+@pytest.mark.parametrize("broken", ["malformed", "stale"])
+def test_the_file_note_joins_an_action_status_and_clears_once_the_file_is_fixed(broken: str) -> None:
+    file = FakeToReview(repo("beta/app", "Beta", listed(NEW_PR, 17)))
+    good = file.text
+    if broken == "stale":
+        file.mtime = NOW - timedelta(hours=2)
+    else:
+        file.text = "{not json"
+    app = open_listing_app(file)
+    note = app.view.status
+    assert note.startswith("to-review.json")
+    app.key("d")
+    assert app.view.status == f"select a task first · {note}"
+    file.text, file.mtime = good, NOW
+    app.refresh()
+    assert app.view.status == "select a task first"
+
+
+@pytest.mark.parametrize("view", [(), ("enter",)], ids=["project-view", "detail-view"])
+def test_a_refresh_selects_the_pr_that_took_the_place_of_a_vanished_one(view: tuple[str, ...]) -> None:
+    file = FakeToReview(repo("beta/app", "Beta", listed(OLD_PR, 10), listed(NEW_PR, 16), listed(NEWEST_PR, 17)))
+    app = open_listing_app(file)
+    press(app, "j", "enter", "j", *view)
+    assert app.view.selected == NEW_PR
+    file.text = FakeToReview(repo("beta/app", "Beta", listed(OLD_PR, 10), listed(NEWEST_PR, 17))).text
+    app.refresh()
+    assert (app.view.project_open, app.view.selected, app.view.detail) == (True, OLD_PR, False)
+
+
+@pytest.mark.parametrize(
+    ("project", "keys", "error", "expected"),
+    [
+        pytest.param("Acme", ("enter", "j", "j", "j", "j", "enter"), None, ("Acme", True, 3), id="after-tasks"),
+        pytest.param("Beta", ("j", "enter", "enter"), "boom", ("Beta", True, None), id="a-read-error-stays"),
+        pytest.param("Beta", ("j", "enter", "enter"), None, ("Zeta", False, None), id="nothing-left"),
+    ],
+)
+def test_a_refresh_after_the_last_pr_vanishes_leaves_the_detail(
+    project: str, keys: tuple[str, ...], error: str | None, expected: tuple[str, bool, int | None]
+) -> None:
+    file = FakeToReview(repo("beta/app", project, listed(NEW_PR, 17)))
+    app = open_listing_app(file)
+    press(app, *keys)
+    assert app.view.detail is True
+    file.text = FakeToReview(repo("beta/app", project, error=error)).text
+    app.refresh()
+    assert (app.view.project, app.view.project_open, app.view.selected) == expected
+    assert app.view.detail is False
 
 
 def test_enter_on_a_pr_shows_its_title_repo_author_age_and_url_without_control_characters() -> None:
@@ -1373,6 +1453,20 @@ def test_c_on_a_pr_sends_the_question_and_url_as_untrusted_without_title_or_auth
     assert fake.writes == []
 
 
+def test_c_twice_on_a_pr_with_no_live_session_opens_only_one() -> None:
+    aoe, spawn = FakeAoe(), FakeSpawn()
+    app = open_listing_app(FakeToReview(repo("beta/app", "Acme", listed(NEW_PR, 17))), FakeTasks(), aoe, spawn)
+    press(app, "enter", "j", "j", "j", "j")
+    assert app.view.selected == NEW_PR
+    press(app, "c", "enter")
+    assert app.view.status == "opening tasks-acme"
+    press(app, "c", "enter")
+    assert app.view.status == "tasks-acme is still opening"
+    assert len(spawn.calls) == 1
+    assert spawn.calls[0][:-1] == add_argv("acme", "")[:-1]
+    assert NEW_PR in spawn.calls[0][-1]
+
+
 def test_c_on_a_pr_of_a_project_tasks_projects_does_not_know_says_so() -> None:
     aoe, spawn = FakeAoe(), FakeSpawn()
     app = open_listing_app(FakeToReview(repo("beta/app", "Beta", listed(NEW_PR, 17))), aoe=aoe, spawn=spawn)
@@ -1382,12 +1476,13 @@ def test_c_on_a_pr_of_a_project_tasks_projects_does_not_know_says_so() -> None:
     assert spawn.calls == []
 
 
+@pytest.mark.parametrize("view", [(), ("enter",)], ids=["project-view", "detail-view"])
 @pytest.mark.parametrize("key", ["d", "w", "f", "u"])
-def test_task_keys_on_a_pr_refuse(key: str) -> None:
+def test_task_keys_on_a_pr_refuse(key: str, view: tuple[str, ...]) -> None:
     fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
     app = open_listing_app(FakeToReview(repo("beta/app", "Beta", listed(NEW_PR, 17))), fake, aoe, spawn)
-    press(app, "j", "enter", "enter")
-    assert app.view.detail is True
+    press(app, "j", "enter", *view)
+    assert (app.view.selected, app.view.detail) == (NEW_PR, bool(view))
     press(app, key)
     assert app.view.status
     assert app.view.prompt is None

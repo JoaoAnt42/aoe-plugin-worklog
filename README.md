@@ -60,7 +60,7 @@ PR Sweep decides which pull requests are listed. Worklog reads the file from `$X
 - The `prs` column in the overview counts them per project. A project with pull requests and no tasks still gets a row.
 - The project view lists them last under `prs`, newest commit first. `opened` marks one that PR Sweep already opened a review session for.
 - `Enter` on a pull request shows its title, repo, author, age and URL. The age is that of the newest commit.
-- If PR Sweep couldn't read a repo, the project view says which one and why.
+- If PR Sweep couldn't read a repo, the project view says which one and why, on one line cut to the width.
 - With no file, only the tasks show.
 - The status line says so if the file is malformed, or if it's over 1 hour old.
 
@@ -68,7 +68,7 @@ PR Sweep decides which pull requests are listed. Worklog reads the file from `$X
 
 The screen has three levels.
 
-- **Overview.** One row per project, with how many tasks sit in each of `me`, `blocked`, `review`, `running` and `later`, and how many pull requests wait in `prs`. `Enter` opens the selected project. `Esc` does nothing.
+- **Overview.** One row per project, with how many tasks sit in each of `me`, `blocked`, `review`, `running` and `later`, and how many pull requests wait in `prs`. On a narrow screen the headers shorten to `me blk rev run ltr prs`. `Enter` opens the selected project. `Esc` does nothing.
 - **Project.** The project's tasks under those same headings, each with its blockers, `waiting` and follow-ups written below the title. Pull requests come last, under `prs`. `Enter` opens the selected task or pull request. `Esc` goes back to the overview with the project still selected.
 - **Task detail.** The full task, where `f` and `u` act on the selected follow-up or blocker. `Enter` starts again on the first one. `Esc` goes back to the project with the task still selected.
 - **PR detail.** The title, repo, author, age and URL of a pull request. `Esc` goes back to the project with it still selected.
