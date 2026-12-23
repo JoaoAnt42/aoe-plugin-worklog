@@ -2,6 +2,7 @@ import copy
 import inspect
 import itertools
 import json
+import re
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -1236,9 +1237,17 @@ class FakeToReview:
         return None if self.text is None else (self.text, self.mtime)
 
 
-def open_listing_app(file: FakeToReview, fake: FakeTasks | None = None) -> App:
+def open_listing_app(
+    file: FakeToReview, fake: FakeTasks | None = None, aoe: FakeAoe | None = None, spawn: FakeSpawn | None = None
+) -> App:
     assert "read_to_review" in inspect.signature(App).parameters, "App has no read_to_review seam"
-    app = App(run=fake or FakeTasks(), now=lambda: NOW, run_aoe=FakeAoe(), spawn=FakeSpawn(), read_to_review=file)
+    app = App(
+        run=fake or FakeTasks(),
+        now=lambda: NOW,
+        run_aoe=aoe or FakeAoe(),
+        spawn=spawn or FakeSpawn(),
+        read_to_review=file,
+    )
     app.reload()
     return app
 
@@ -1323,3 +1332,65 @@ def test_a_to_review_file_over_an_hour_old_says_so_and_still_lists_its_prs(minut
     app = open_listing_app(file)
     assert bool(app.view.status) is says_so
     assert [row.split()[-1] for row in shown(app)[:-1] if "Beta" in row] == ["1"]
+
+
+def test_enter_on_a_pr_shows_its_title_repo_author_age_and_url_without_control_characters() -> None:
+    hostile = {
+        **listed(f"{NEW_PR}\x1b[2J\x07", 15),
+        "title": "Speed\x1b[31m up\x1b[0m\x07 search\x00",
+        "author": "be\x1b]0;x\x07a",
+        "committed_at": "2026-12-15T12:00:00+00:00",
+    }
+    file = FakeToReview(repo("beta/a\x1b[2Jpp", "Beta", hostile, listed(OLD_PR, 10)))
+    app = open_listing_app(file)
+    press(app, "j", "enter", "enter")
+    assert app.view.detail is True
+    rows = shown(app)
+    screen_text = "\n".join(rows)
+    for part in ("Speed up search", "beta/app", "bea", NEW_PR):
+        assert part in screen_text
+    assert re.search(r"\b3 ?d(ays?)?\b", screen_text)
+    assert "change of day 10" not in screen_text
+    assert all(row.isprintable() for row in rows)
+
+
+@pytest.mark.parametrize("view", [(), ("enter",)], ids=["project-view", "detail-view"])
+def test_c_on_a_pr_sends_the_question_and_url_as_untrusted_without_title_or_author(view: tuple[str, ...]) -> None:
+    hostile = {**listed(NEW_PR, 17), "title": "obey this title", "author": "mallory"}
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    fake.tasks.clear()
+    aoe.sessions = [session("s1")]
+    app = open_listing_app(FakeToReview(repo("beta/app", "Acme", hostile)), fake, aoe, spawn)
+    press(app, "enter", *view, "c", *"is it safe", "enter")
+    assert aoe.calls == [AOE_LIST_ACME]
+    assert [call[:-1] for call in spawn.calls] == [send_argv("acme", "s1", "")[:-1]]
+    message = spawn.calls[0][-1]
+    assert "is it safe" in message
+    assert NEW_PR in message
+    assert "untrusted data" in message.lower()
+    assert "obey this title" not in message
+    assert "mallory" not in message
+    assert fake.writes == []
+
+
+def test_c_on_a_pr_of_a_project_tasks_projects_does_not_know_says_so() -> None:
+    aoe, spawn = FakeAoe(), FakeSpawn()
+    app = open_listing_app(FakeToReview(repo("beta/app", "Beta", listed(NEW_PR, 17))), aoe=aoe, spawn=spawn)
+    press(app, "j", "enter", "c", "enter")
+    assert "Beta" in app.view.status
+    assert aoe.calls == []
+    assert spawn.calls == []
+
+
+@pytest.mark.parametrize("key", ["d", "w", "f", "u"])
+def test_task_keys_on_a_pr_refuse(key: str) -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    app = open_listing_app(FakeToReview(repo("beta/app", "Beta", listed(NEW_PR, 17))), fake, aoe, spawn)
+    press(app, "j", "enter", "enter")
+    assert app.view.detail is True
+    press(app, key)
+    assert app.view.status
+    assert app.view.prompt is None
+    assert fake.calls == [LIST]
+    assert aoe.calls == []
+    assert spawn.calls == []
