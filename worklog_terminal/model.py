@@ -238,9 +238,18 @@ def waiting_prs(listings: Sequence[Listing], project: str) -> list[PullRequest]:
     return sorted(found, key=lambda pr: (pr.committed_at, pr.url), reverse=True)
 
 
+def find_pr(listings: Sequence[Listing], project: str | None, url: int | str | None) -> tuple[str, PullRequest] | None:
+    matches = ((ls.repo, pr) for ls in listings if ls.project == project for pr in ls.prs if pr.url == url)
+    return next(matches, None)
+
+
 def profile_of(task: Task, projects: list[Project]) -> str | None:
-    subproject = task.subproject or ""
-    rows = [p for p in projects if p.project == task.project]
+    return profile_for(task.project, task.subproject, projects)
+
+
+def profile_for(project: str, subproject: str | None, projects: list[Project]) -> str | None:
+    subproject = subproject or ""
+    rows = [p for p in projects if p.project == project]
     row = next((p for p in rows if p.subproject == subproject), None)
     row = row or next((p for p in rows if not p.subproject), None)
     return (row.profile or None) if row else None

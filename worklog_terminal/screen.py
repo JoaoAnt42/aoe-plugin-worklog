@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
     from datetime import datetime
 
-    from worklog_terminal.model import Listing, Task, ViewState
+    from worklog_terminal.model import Listing, PullRequest, Task, ViewState
 
 SELECTED = ">"
 UNSELECTED = " "
@@ -124,6 +124,14 @@ def _detail(view: ViewState, task: Task, cols: int, now: datetime) -> Body:
     return [], lines, None if focus is None else (focus, 1)
 
 
+def _pr_detail(repo: str, pr: PullRequest, cols: int, now: datetime) -> Body:
+    mark = " · opened" if pr.opened else ""
+    days = max((now - pr.committed_at).days, 0)
+    age = f"newest commit {days} day{'' if days == 1 else 's'} ago"
+    entries = [clean(pr.title), f"{clean(repo)} · {clean(pr.author)}{mark}", age, clean(pr.url)]
+    return [], _indented(entries, cols), None
+
+
 def _focus(span: tuple[int, int] | None, height: int) -> int | None:
     if span is None:
         return None
@@ -152,9 +160,13 @@ def frame(  # noqa: PLR0913, PLR0917
     view: ViewState, tasks: list[Task], cols: int, rows: int, now: datetime, listings: Sequence[Listing] = ()
 ) -> list[str]:
     needs = _needs_you_line(model.count(tasks, now))
-    task = next((t for t in tasks if t.id == view.selected), None) if view.project_open and view.detail else None
+    opened = view.project_open and view.detail
+    task = next((t for t in tasks if t.id == view.selected), None) if opened else None
+    found = model.find_pr(listings, view.project, view.selected) if opened else None
     if task:
         fixed, lines, span = _detail(view, task, cols, now)
+    elif found:
+        fixed, lines, span = _pr_detail(*found, cols, now)
     elif view.project_open:
         fixed, lines, span = _project_view(view, tasks, cols, now, listings)
     else:
