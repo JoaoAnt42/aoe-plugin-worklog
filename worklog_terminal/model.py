@@ -96,6 +96,7 @@ class Listing:
     project: str
     error: str | None
     prs: tuple[PullRequest, ...]
+    stale: bool = False
 
 
 def _load_list(raw: str) -> list[object] | ParseError:
@@ -323,8 +324,9 @@ def needs_you(task: Task, now: datetime) -> bool:
     return bool(task.status == "todo" or task.waiting or any(is_due(f, now) for f in task.followups))
 
 
-def count(tasks: list[Task], now: datetime) -> int:
-    return sum(needs_you(task, now) for task in tasks)
+def count(tasks: list[Task], now: datetime, listings: Sequence[Listing] = ()) -> int:
+    asked = {pr.url for listing in listings if not listing.stale for pr in listing.prs if pr.asked}
+    return sum(needs_you(task, now) for task in tasks) + len(asked)
 
 
 @dataclass(frozen=True)

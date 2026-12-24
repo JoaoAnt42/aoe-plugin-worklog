@@ -174,8 +174,7 @@ def _last_row(view: ViewState, cols: int) -> str:
 def frame(  # noqa: PLR0913, PLR0917
     view: ViewState, tasks: list[Task], cols: int, rows: int, now: datetime, listings: Sequence[Listing] = ()
 ) -> list[str]:
-    asked = {pr.url for listing in listings for pr in listing.prs if pr.asked}
-    needs = _needs_you_line(model.count(tasks, now) + len(asked))
+    needs = _needs_you_line(model.count(tasks, now, listings))
     opened = view.project_open and view.detail
     task = next((t for t in tasks if t.id == view.selected), None) if opened else None
     found = model.find_pr(listings, view.project, view.selected) if opened else None

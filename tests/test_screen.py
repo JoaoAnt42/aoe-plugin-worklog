@@ -570,8 +570,9 @@ def test_only_asked_prs_add_to_needs_you_and_pr_text_never_draws_a_line_that_rea
 
 def test_a_pr_listed_twice_is_counted_and_shown_once() -> None:
     twice = listed(2, "Twice listed", asked=True)
+    unasked = listed(2, "Twice listed")
     listings = listings_of(
-        repo("acme/app", "Acme", twice, listed(1, "Older change", "2026-12-01T10:00:00+00:00"), twice),
+        repo("acme/app", "Acme", unasked, listed(1, "Older change", "2026-12-01T10:00:00+00:00"), twice),
         repo("acme/fork", "Acme", twice),
         repo("beta/app", "Beta", twice),
     )

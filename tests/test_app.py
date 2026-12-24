@@ -1352,11 +1352,15 @@ def test_a_malformed_to_review_file_puts_one_line_on_the_status_row_and_keeps_th
 
 
 @pytest.mark.parametrize(("minutes", "says_so"), [(59, False), (60, False), (61, True)], ids=["fresh", "hour", "stale"])
-def test_a_to_review_file_over_an_hour_old_says_so_and_still_lists_its_prs(minutes: int, says_so: bool) -> None:
-    file = FakeToReview(repo("beta/app", "Beta", listed(NEW_PR, 17)), age=timedelta(minutes=minutes))
+def test_a_to_review_file_over_an_hour_old_says_so_and_lists_its_prs_without_counting_the_asked_ones(
+    minutes: int, says_so: bool
+) -> None:
+    prs = [listed(NEW_PR, 17), listed(OLD_PR, 10, asked=True)]
+    file = FakeToReview(repo("beta/app", "Beta", *prs), age=timedelta(minutes=minutes))
     app = open_listing_app(file)
     assert app.view.status == ("to-review.json is over 1 hour old" if says_so else "")
-    assert [row.split()[-1] for row in shown(app)[:-1] if "Beta" in row] == ["1"]
+    assert [row.split()[-2:] for row in shown(app)[:-1] if "Beta" in row] == [["1", "1"]]
+    assert model.count([], NOW, app.listings) == (0 if says_so else 1)
 
 
 @pytest.mark.parametrize(

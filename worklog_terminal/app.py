@@ -211,8 +211,9 @@ class App:
         parsed = model.parse_to_review(raw)
         if isinstance(parsed, ParseError):
             return [], f"to-review.json unreadable: {parsed}"
-        stale = self._now() - written_at > STALE_AFTER
-        return parsed, "to-review.json is over 1 hour old" if stale else ""
+        if self._now() - written_at > STALE_AFTER:
+            return [replace(listing, stale=True) for listing in parsed], "to-review.json is over 1 hour old"
+        return parsed, ""
 
     @staticmethod
     def _index(items: Sequence[object], item: object) -> int:

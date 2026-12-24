@@ -45,7 +45,7 @@ A task counts once if any of these is true:
 - its status is `todo`
 - it has `waiting` set
 
-Each pull request under `asked` also counts once. Other pull requests don't count. Blockers don't count either, because they wait on someone else.
+Each pull request under `asked` also counts once, unless the list is over 1 hour old. Other pull requests don't count. Blockers don't count either, because they wait on someone else.
 
 ## PRs that wait for your review
 
@@ -57,8 +57,7 @@ Worklog doesn't ask GitHub or Azure DevOps itself. PR Sweep does, and writes the
 
 PR Sweep decides which pull requests are listed. Worklog reads the file from `$XDG_STATE_HOME/aoe-pr-sweep/`, or `~/.local/state/aoe-pr-sweep/` if `XDG_STATE_HOME` isn't set.
 
-- PR Sweep also marks the ones where your review was requested. With a PR Sweep version that doesn't mark them, they all go under `prs`.
-- The overview counts them per project. The `asked` column has the ones where your review was requested, and `prs` has the rest. A project with pull requests and no tasks still gets a row.
+- The overview counts them per project: `asked` has the ones where your review was requested, and `prs` the rest. An older PR Sweep doesn't mark them, so they all go under `prs`. A project with pull requests and no tasks still gets a row.
 - The project view lists them last, under `asked` and then `prs`, newest commit first in each. `opened` marks one that PR Sweep already opened a review session for.
 - `Enter` on a pull request shows its title, repo, author, age and URL. The age is that of the newest commit.
 - If PR Sweep couldn't read a repo, the project view says which one and why, on one line cut to the width.
