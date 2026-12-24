@@ -45,7 +45,7 @@ A task counts once if any of these is true:
 - its status is `todo`
 - it has `waiting` set
 
-Blockers don't count, because they wait on someone else. Pull requests don't count either.
+Each pull request under `asked` also counts once. Other pull requests don't count. Blockers don't count either, because they wait on someone else.
 
 ## PRs that wait for your review
 
@@ -57,8 +57,9 @@ Worklog doesn't ask GitHub or Azure DevOps itself. PR Sweep does, and writes the
 
 PR Sweep decides which pull requests are listed. Worklog reads the file from `$XDG_STATE_HOME/aoe-pr-sweep/`, or `~/.local/state/aoe-pr-sweep/` if `XDG_STATE_HOME` isn't set.
 
-- The `prs` column in the overview counts them per project. A project with pull requests and no tasks still gets a row.
-- The project view lists them last under `prs`, newest commit first. `opened` marks one that PR Sweep already opened a review session for.
+- PR Sweep also marks the ones where your review was requested. With a PR Sweep version that doesn't mark them, they all go under `prs`.
+- The overview counts them per project. The `asked` column has the ones where your review was requested, and `prs` has the rest. A project with pull requests and no tasks still gets a row.
+- The project view lists them last, under `asked` and then `prs`, newest commit first in each. `opened` marks one that PR Sweep already opened a review session for.
 - `Enter` on a pull request shows its title, repo, author, age and URL. The age is that of the newest commit.
 - If PR Sweep couldn't read a repo, the project view says which one and why, on one line cut to the width.
 - With no file, only the tasks show.
@@ -68,8 +69,8 @@ PR Sweep decides which pull requests are listed. Worklog reads the file from `$X
 
 The screen has three levels.
 
-- **Overview.** One row per project, with how many tasks sit in each of `me`, `blocked`, `review`, `running` and `later`, and how many pull requests wait in `prs`. On a narrow screen the headers shorten to `me blk rev run ltr prs`. `Enter` opens the selected project. `Esc` does nothing.
-- **Project.** The project's tasks under those same headings, each with its blockers, `waiting` and follow-ups written below the title. Pull requests come last, under `prs`. `Enter` opens the selected task or pull request. `Esc` goes back to the overview with the project still selected.
+- **Overview.** One row per project, with how many tasks sit in each of `me`, `blocked`, `review`, `running` and `later`, and how many pull requests wait in `asked` and `prs`. On a narrow screen the headers shorten to `me blk rev run ltr ask prs`. `Enter` opens the selected project. `Esc` does nothing.
+- **Project.** The project's tasks under those same headings, each with its blockers, `waiting` and follow-ups written below the title. Pull requests come last, under `asked` and then `prs`. `Enter` opens the selected task or pull request. `Esc` goes back to the overview with the project still selected.
 - **Task detail.** The full task, where `f` and `u` act on the selected follow-up or blocker. `Enter` starts again on the first one. `Esc` goes back to the project with the task still selected.
 - **PR detail.** The title, repo, author, age and URL of a pull request. `Esc` goes back to the project with it still selected.
 

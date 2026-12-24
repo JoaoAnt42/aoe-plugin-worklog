@@ -15,8 +15,8 @@ SELECTED = ">"
 UNSELECTED = " "
 DETAIL_INDENT = "      "
 LINK_PREFIX = "link: "
-COLUMNS = (*model.BUCKETS, "prs")
-SHORT_COLUMNS = ("me", "blk", "rev", "run", "ltr", "prs")
+COLUMNS = (*model.BUCKETS, "asked", "prs")
+SHORT_COLUMNS = ("me", "blk", "rev", "run", "ltr", "ask", "prs")
 MIN_PROJECT_ROOM = 10
 
 Body = tuple[list[str], list[str], tuple[int, int] | None]
@@ -44,7 +44,9 @@ def _overview(view: ViewState, tasks: list[Task], cols: int, now: datetime, list
     header = f"{UNSELECTED} {pad('project', room)}{labels}"
     lines = []
     for project, buckets in groups.items():
-        sizes = [*map(len, buckets.values()), len(model.waiting_prs(listings, project))]
+        waiting = model.waiting_prs(listings, project)
+        asked = sum(pr.asked for _, pr in waiting)
+        sizes = [*map(len, buckets.values()), asked, len(waiting) - asked]
         arrow = SELECTED if project == view.project else UNSELECTED
         counts = _counts(names, [str(size) if size else "·" for size in sizes])
         lines.append(f"{arrow} {pad(clean(project), room)}{counts}")
@@ -89,16 +91,19 @@ def _project_view(view: ViewState, tasks: list[Task], cols: int, now: datetime, 
             lines.extend(_task_lines(task, cols, now))
             if task.id == view.selected:
                 span = (start, len(lines) - start)
-    prs = model.waiting_prs(listings, project)
-    if prs:
-        lines.append(f"  prs ({len(prs)})")
-    for repo, pr in prs:
-        start = len(lines)
-        arrow = SELECTED if pr.url == view.selected else UNSELECTED
-        lines.append(f"{arrow}   {clean(pr.title)}")
-        lines.extend(_indented([_byline(repo, pr)], cols))
-        if pr.url == view.selected:
-            span = (start, len(lines) - start)
+    waiting = model.waiting_prs(listings, project)
+    for name, asked in (("asked", True), ("prs", False)):
+        prs = [(repo, pr) for repo, pr in waiting if pr.asked is asked]
+        if not prs:
+            continue
+        lines.append(f"  {name} ({len(prs)})")
+        for repo, pr in prs:
+            start = len(lines)
+            arrow = SELECTED if pr.url == view.selected else UNSELECTED
+            lines.append(f"{arrow}   {clean(pr.title)}")
+            lines.extend(_indented([_byline(repo, pr)], cols))
+            if pr.url == view.selected:
+                span = (start, len(lines) - start)
     lines.extend(
         DETAIL_INDENT + fit(f"could not read {clean(r.repo)}: {clean(r.error)}", cols - len(DETAIL_INDENT))
         for r in listings
@@ -169,7 +174,8 @@ def _last_row(view: ViewState, cols: int) -> str:
 def frame(  # noqa: PLR0913, PLR0917
     view: ViewState, tasks: list[Task], cols: int, rows: int, now: datetime, listings: Sequence[Listing] = ()
 ) -> list[str]:
-    needs = _needs_you_line(model.count(tasks, now))
+    asked = {pr.url for listing in listings for pr in listing.prs if pr.asked}
+    needs = _needs_you_line(model.count(tasks, now) + len(asked))
     opened = view.project_open and view.detail
     task = next((t for t in tasks if t.id == view.selected), None) if opened else None
     found = model.find_pr(listings, view.project, view.selected) if opened else None
