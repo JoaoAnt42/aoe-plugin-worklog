@@ -1,6 +1,6 @@
 [project]
 name = "aoe-plugin-worklog"
-version = "0.6.0"
+version = "0.7.0"
 description = "A terminal view of the tasks worklog, run as an aoe session."
 readme = "README.md"
 requires-python = ">=3.11"

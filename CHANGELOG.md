@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/JoaoAnt42/aoe-plugin-worklog/compare/v0.6.0...v0.7.0) (2026-12-24)
+
+
+### Features
+
+* show the pull requests that ask for my review in an asked column ([#19](https://github.com/JoaoAnt42/aoe-plugin-worklog/issues/19)) ([075fa6c](https://github.com/JoaoAnt42/aoe-plugin-worklog/commit/075fa6cac08d137ece60c891cb708fff8d3b254c))
+
 ## [0.6.0](https://github.com/JoaoAnt42/aoe-plugin-worklog/compare/v0.5.0...v0.6.0) (2026-12-23)
 
 
