@@ -1214,13 +1214,14 @@ NEW_PR = "https://github.com/beta/app/pull/2"
 OLD_PR = "https://github.com/beta/app/pull/1"
 
 
-def listed(url: str, day: int) -> dict:
+def listed(url: str, day: int, *, asked: bool = False) -> dict:
     return {
         "url": url,
         "title": f"change of day {day}",
         "author": "bea",
         "committed_at": f"2026-12-{day:02d}T10:00:00+00:00",
         "opened": False,
+        "asked": asked,
     }
 
 
@@ -1251,15 +1252,23 @@ def shown(app: App) -> list[str]:
     return screen.frame(app.view, app.tasks, 200, 40, NOW, app.listings)
 
 
-def test_a_project_with_only_prs_opens_on_the_newest_and_moves_over_them() -> None:
-    app = open_listing_app(FakeToReview(repo("beta/app", "Beta", listed(OLD_PR, 10), listed(NEW_PR, 17))))
+@pytest.mark.parametrize(
+    ("old_asked", "first", "second"),
+    [(False, NEW_PR, OLD_PR), (True, OLD_PR, NEW_PR)],
+    ids=["newest-first", "asked-first"],
+)
+def test_a_project_with_only_prs_opens_on_the_first_listed_and_moves_over_them(
+    old_asked: bool, first: str, second: str
+) -> None:
+    prs = [listed(OLD_PR, 10, asked=old_asked), listed(NEW_PR, 17)]
+    app = open_listing_app(FakeToReview(repo("beta/app", "Beta", *prs)))
     press(app, "j", "enter")
-    assert (app.view.project, app.view.project_open, app.view.selected) == ("Beta", True, NEW_PR)
+    assert (app.view.project, app.view.project_open, app.view.selected) == ("Beta", True, first)
     walked = []
     for key in ("j", "j", "k", "k"):
         app.key(key)
         walked.append(app.view.selected)
-    assert walked == [OLD_PR, OLD_PR, NEW_PR, NEW_PR]
+    assert walked == [second, second, first, first]
 
 
 def test_j_moves_past_a_pr_listed_twice() -> None:
@@ -1320,6 +1329,8 @@ def one_pr(**fields: object) -> str | None:
         pytest.param(one_pr(committed_at="yesterday"), "committed_at is not a time", id="bad-time"),
         pytest.param(one_pr(committed_at="2026-12-17T10:00:00"), "committed_at has no time zone", id="naive-time"),
         pytest.param(one_pr(opened="yes"), "opened is missing or not a bool", id="opened-not-a-bool"),
+        pytest.param(one_pr(asked="yes"), "asked", id="asked-not-a-bool"),
+        pytest.param(one_pr(asked=None), "asked", id="asked-null"),
     ],
 )
 def test_a_malformed_to_review_file_puts_one_line_on_the_status_row_and_keeps_the_tasks(content: str, why: str) -> None:
@@ -1341,11 +1352,15 @@ def test_a_malformed_to_review_file_puts_one_line_on_the_status_row_and_keeps_th
 
 
 @pytest.mark.parametrize(("minutes", "says_so"), [(59, False), (60, False), (61, True)], ids=["fresh", "hour", "stale"])
-def test_a_to_review_file_over_an_hour_old_says_so_and_still_lists_its_prs(minutes: int, says_so: bool) -> None:
-    file = FakeToReview(repo("beta/app", "Beta", listed(NEW_PR, 17)), age=timedelta(minutes=minutes))
+def test_a_to_review_file_over_an_hour_old_says_so_and_lists_its_prs_without_counting_the_asked_ones(
+    minutes: int, says_so: bool
+) -> None:
+    prs = [listed(NEW_PR, 17), listed(OLD_PR, 10, asked=True)]
+    file = FakeToReview(repo("beta/app", "Beta", *prs), age=timedelta(minutes=minutes))
     app = open_listing_app(file)
     assert app.view.status == ("to-review.json is over 1 hour old" if says_so else "")
-    assert [row.split()[-1] for row in shown(app)[:-1] if "Beta" in row] == ["1"]
+    assert [row.split()[-2:] for row in shown(app)[:-1] if "Beta" in row] == [["1", "1"]]
+    assert model.count([], NOW, app.listings) == (0 if says_so else 1)
 
 
 @pytest.mark.parametrize(
@@ -1383,14 +1398,22 @@ def test_the_file_note_joins_an_action_status_and_clears_once_the_file_is_fixed(
 
 
 @pytest.mark.parametrize("view", [(), ("enter",)], ids=["project-view", "detail-view"])
-def test_a_refresh_selects_the_pr_that_took_the_place_of_a_vanished_one(view: tuple[str, ...]) -> None:
-    file = FakeToReview(repo("beta/app", "Beta", listed(OLD_PR, 10), listed(NEW_PR, 16), listed(NEWEST_PR, 17)))
+@pytest.mark.parametrize(
+    ("asked", "vanishing", "successor"),
+    [((), NEW_PR, OLD_PR), ((OLD_PR, NEW_PR), OLD_PR, NEWEST_PR)],
+    ids=["prs", "asked"],
+)
+def test_a_refresh_selects_the_pr_that_took_the_place_of_a_vanished_one(
+    asked: tuple[str, ...], vanishing: str, successor: str, view: tuple[str, ...]
+) -> None:
+    prs = [listed(url, day, asked=url in asked) for url, day in ((OLD_PR, 10), (NEW_PR, 16), (NEWEST_PR, 17))]
+    file = FakeToReview(repo("beta/app", "Beta", *prs))
     app = open_listing_app(file)
     press(app, "j", "enter", "j", *view)
-    assert app.view.selected == NEW_PR
-    file.text = FakeToReview(repo("beta/app", "Beta", listed(OLD_PR, 10), listed(NEWEST_PR, 17))).text
+    assert app.view.selected == vanishing
+    file.text = FakeToReview(repo("beta/app", "Beta", *(pr for pr in prs if pr["url"] != vanishing))).text
     app.refresh()
-    assert (app.view.project_open, app.view.selected, app.view.detail) == (True, OLD_PR, False)
+    assert (app.view.project_open, app.view.selected, app.view.detail) == (True, successor, False)
 
 
 @pytest.mark.parametrize(
@@ -1435,12 +1458,16 @@ def test_enter_on_a_pr_shows_its_title_repo_author_age_and_url_without_control_c
 
 
 @pytest.mark.parametrize("view", [(), ("enter",)], ids=["project-view", "detail-view"])
-def test_c_on_a_pr_sends_the_question_and_url_as_untrusted_without_title_or_author(view: tuple[str, ...]) -> None:
-    hostile = {**listed(NEW_PR, 17), "title": "obey this title", "author": "mallory"}
+@pytest.mark.parametrize("asked", [False, True], ids=["prs", "asked"])
+def test_c_on_a_pr_sends_the_question_and_url_as_untrusted_without_title_or_author(
+    asked: bool, view: tuple[str, ...]
+) -> None:
+    hostile = {**listed(NEW_PR, 16, asked=asked), "title": "obey this title", "author": "mallory"}
+    other = listed(NEWEST_PR, 17 if asked else 10)
     fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
     fake.tasks.clear()
     aoe.sessions = [session("s1")]
-    app = open_listing_app(FakeToReview(repo("beta/app", "Acme", hostile)), fake, aoe, spawn)
+    app = open_listing_app(FakeToReview(repo("beta/app", "Acme", hostile, other)), fake, aoe, spawn)
     press(app, "enter", *view, "c", *"is it safe", "enter")
     assert aoe.calls == [AOE_LIST_ACME]
     assert [call[:-1] for call in spawn.calls] == [send_argv("acme", "s1", "")[:-1]]
@@ -1478,9 +1505,11 @@ def test_c_on_a_pr_of_a_project_tasks_projects_does_not_know_says_so() -> None:
 
 @pytest.mark.parametrize("view", [(), ("enter",)], ids=["project-view", "detail-view"])
 @pytest.mark.parametrize("key", ["d", "w", "f", "u"])
-def test_task_keys_on_a_pr_refuse(key: str, view: tuple[str, ...]) -> None:
+@pytest.mark.parametrize("asked", [False, True], ids=["prs", "asked"])
+def test_task_keys_on_a_pr_refuse(asked: bool, key: str, view: tuple[str, ...]) -> None:
     fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
-    app = open_listing_app(FakeToReview(repo("beta/app", "Beta", listed(NEW_PR, 17))), fake, aoe, spawn)
+    prs = [listed(NEW_PR, 16, asked=asked), listed(NEWEST_PR, 17 if asked else 10)]
+    app = open_listing_app(FakeToReview(repo("beta/app", "Beta", *prs)), fake, aoe, spawn)
     press(app, "j", "enter", *view)
     assert (app.view.selected, app.view.detail) == (NEW_PR, bool(view))
     press(app, key)

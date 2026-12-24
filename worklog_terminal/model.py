@@ -87,6 +87,7 @@ class PullRequest:
     author: str
     committed_at: datetime
     opened: bool
+    asked: bool
 
 
 @dataclass(frozen=True)
@@ -95,6 +96,7 @@ class Listing:
     project: str
     error: str | None
     prs: tuple[PullRequest, ...]
+    stale: bool = False
 
 
 def _load_list(raw: str) -> list[object] | ParseError:
@@ -212,7 +214,10 @@ def _pull_request(item: dict[str, object]) -> PullRequest:
     opened = item.get("opened")
     if not isinstance(opened, bool):
         raise _InvalidError("opened is missing or not a bool")
-    return PullRequest(_text(item, "url"), _text(item, "title"), _text(item, "author"), committed_at, opened)
+    asked = item.get("asked", False)
+    if not isinstance(asked, bool):
+        raise _InvalidError("asked is not a bool")
+    return PullRequest(_text(item, "url"), _text(item, "title"), _text(item, "author"), committed_at, opened, asked)
 
 
 def _listing(item: dict[str, object]) -> Listing:
@@ -238,8 +243,9 @@ def waiting_prs(listings: Sequence[Listing], project: str) -> list[tuple[str, Pu
     for listing in listings:
         if listing.project == project:
             for pr in listing.prs:
-                found.setdefault(pr.url, (listing.repo, pr))
-    return sorted(found.values(), key=lambda pair: (pair[1].committed_at, pair[1].url), reverse=True)
+                if pr.url not in found or (pr.asked and not found[pr.url][1].asked):
+                    found[pr.url] = (listing.repo, pr)
+    return sorted(found.values(), key=lambda pair: (pair[1].asked, pair[1].committed_at, pair[1].url), reverse=True)
 
 
 def find_pr(listings: Sequence[Listing], project: str | None, url: int | str | None) -> tuple[str, PullRequest] | None:
@@ -318,8 +324,9 @@ def needs_you(task: Task, now: datetime) -> bool:
     return bool(task.status == "todo" or task.waiting or any(is_due(f, now) for f in task.followups))
 
 
-def count(tasks: list[Task], now: datetime) -> int:
-    return sum(needs_you(task, now) for task in tasks)
+def count(tasks: list[Task], now: datetime, listings: Sequence[Listing] = ()) -> int:
+    asked = {pr.url for listing in listings if not listing.stale for pr in listing.prs if pr.asked}
+    return sum(needs_you(task, now) for task in tasks) + len(asked)
 
 
 @dataclass(frozen=True)
