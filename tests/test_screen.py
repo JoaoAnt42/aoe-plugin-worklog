@@ -13,7 +13,7 @@ from worklog_terminal import model, screen, text
 NOW = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
 HOSTILE = "a\x1b[2J\x1b]0;title\x07\x1bPx\x1b\\\x9b5mb\u202ec\r\nd\x00\u200b"
 HOSTILE_PROJECT = f"Acme{HOSTILE}"
-HEADING = re.compile(r"^\s*((?:me|blocked|review|running|later|prs) \(\d+\))\s*$")
+HEADING = re.compile(r"^\s*((?:me|blocked|review|running|later|asked|prs) \(\d+\))\s*$")
 BLOCKER = model.Blocker(id=1, who="Ana", what="review", since="2026-12-01")
 LONG = " ".join(f"word{n}" for n in range(30))
 SIZES = (
@@ -135,17 +135,17 @@ def test_overview_has_a_header_and_one_aligned_count_row_per_project_sorted_igno
     ]
     rows = render(tasks, view_at("overview", project="beta"), cols=80, rows=20)
     header = rows[1]
-    assert header.split() == ["project", "me", "blocked", "review", "running", "later", "prs"]
+    assert header.split() == ["project", "me", "blocked", "review", "running", "later", "asked", "prs"]
     header_ends = [m.end() for m in re.finditer(r"\S+", header)][1:]
     body = rows[2:5]
     assert [row[1:].split()[0] for row in body] == ["Acme", "beta", "Zeta"]
     assert [row[1:].split()[1:] for row in body] == [
-        ["1", "1", "·", "13", "·", "·"],
-        ["·", "3", "·", "·", "2", "·"],
-        ["·", "·", "1", "·", "·", "·"],
+        ["1", "1", "·", "13", "·", "·", "·"],
+        ["·", "3", "·", "·", "2", "·", "·"],
+        ["·", "·", "1", "·", "·", "·", "·"],
     ]
     for row in body:
-        assert [m.end() for m in re.finditer(r"\S+", row)][-6:] == header_ends
+        assert [m.end() for m in re.finditer(r"\S+", row)][-7:] == header_ends
     assert [row[0] for row in body] == [" ", ">", " "]
     assert "web" not in "\n".join(rows)
 
@@ -153,13 +153,13 @@ def test_overview_has_a_header_and_one_aligned_count_row_per_project_sorted_igno
 def test_overview_cuts_a_long_project_name_before_any_count() -> None:
     name = "P" + "x" * 59
     rows = render(
-        bucketed(name, 1, me=1, blocked=2, review=3, running=4, later=5), view_at("overview", project=name), cols=50
+        bucketed(name, 1, me=1, blocked=2, review=3, running=4, later=5), view_at("overview", project=name), cols=56
     )
-    assert rows[1].split() == ["project", "me", "blocked", "review", "running", "later", "prs"]
+    assert rows[1].split() == ["project", "me", "blocked", "review", "running", "later", "asked", "prs"]
     tokens = rows[2][1:].split()
     assert tokens[0].startswith("Pxx")
     assert tokens[0].endswith("…")
-    assert tokens[1:] == ["1", "2", "3", "4", "5", "·"]
+    assert tokens[1:] == ["1", "2", "3", "4", "5", "·", "·"]
 
 
 def test_project_view_names_the_project_then_lists_each_non_empty_bucket_with_its_task_rows() -> None:
@@ -472,6 +472,7 @@ def listed(
     *,
     author: str = "bea",
     opened: bool = False,
+    asked: bool = False,
 ) -> dict:
     return {
         "url": f"{PR_URL}{number}",
@@ -479,6 +480,7 @@ def listed(
         "author": author,
         "committed_at": committed_at,
         "opened": opened,
+        "asked": asked,
     }
 
 
@@ -489,23 +491,25 @@ def listings_of(*repos: dict) -> list[model.Listing]:
 
 
 def test_overview_counts_prs_per_project_and_gives_a_row_to_one_with_only_prs_or_a_read_error() -> None:
+    without_asked = listed(2, "two")
+    del without_asked["asked"]
     listings = listings_of(
-        repo("acme/app", "Acme", listed(1, "one"), listed(2, "two")),
+        repo("acme/app", "Acme", listed(1, "one", asked=True), without_asked),
         repo("acme/web", "Acme", listed(3, "three")),
-        repo("beta/app", "beta", listed(4, "four")),
+        repo("beta/app", "beta", listed(4, "four", asked=True)),
         repo("gone/app", "Gone", error="boom"),
     )
     tasks = [*bucketed("Zeta", 100, review=1), *bucketed("Acme", 1, me=1)]
     rows = screen.frame(view_at("overview", project="beta"), tasks, 80, 20, NOW, listings)
-    assert rows[1].split() == ["project", "me", "blocked", "review", "running", "later", "prs"]
+    assert rows[1].split() == ["project", "me", "blocked", "review", "running", "later", "asked", "prs"]
     body = [row[1:].split() for row in rows[2:6]]
-    assert body[0] == ["Acme", "1", "·", "·", "·", "·", "3"]
-    assert body[1] == ["beta", "·", "·", "·", "·", "·", "1"]
+    assert body[0] == ["Acme", "1", "·", "·", "·", "·", "1", "2"]
+    assert body[1] == ["beta", "·", "·", "·", "·", "·", "1", "·"]
     assert body[2][:6] == ["Gone", "·", "·", "·", "·", "·"]
-    assert body[3] == ["Zeta", "·", "·", "1", "·", "·", "·"]
+    assert body[3] == ["Zeta", "·", "·", "1", "·", "·", "·", "·"]
 
 
-def test_project_view_lists_prs_last_newest_first_marks_the_opened_one_and_names_the_unread_repo() -> None:
+def test_project_view_lists_asked_then_prs_newest_first_marks_the_opened_one_and_names_the_unread_repo() -> None:
     listings = listings_of(
         repo(
             "acme/app",
@@ -514,17 +518,24 @@ def test_project_view_lists_prs_last_newest_first_marks_the_opened_one_and_names
             listed(2, "Newest change", "2026-12-17T10:00:00+00:00"),
         ),
         repo("acme/web", "Acme", listed(3, "Middle change", "2026-12-10T10:00:00+00:00", opened=True)),
+        repo(
+            "acme/api",
+            "Acme",
+            listed(5, "Older request", "2026-11-01T10:00:00+00:00", asked=True),
+            listed(6, "Newer request", "2026-11-20T10:00:00+00:00", asked=True),
+        ),
         repo("acme/locked", "Acme", error="boom"),
         repo("zeta/app", "Zeta", listed(4, "Elsewhere change")),
     )
     tasks = [make_task(1, status="todo"), make_task(6, status="followup")]
     view = model.ViewState(project="Acme", project_open=True, selected=f"{PR_URL}3")
     rows = screen.frame(view, tasks, 200, 40, NOW, listings)
-    assert outline(rows)[:5] == ["me (1)", 1, "later (1)", 6, "prs (3)"]
+    assert outline(rows)[:6] == ["me (1)", 1, "later (1)", 6, "asked (2)", "prs (3)"]
 
     def at(part: str) -> int:
         return next(index for index, row in enumerate(rows) if part in row)
 
+    assert at("asked (2)") < at("Newer request") < at("Older request") < at("prs (3)")
     assert at("prs (3)") < at("Newest change") < at("Middle change") < at("Oldest change")
     opened = [index for index, row in enumerate(rows) if "opened" in row]
     assert opened
@@ -536,11 +547,14 @@ def test_project_view_lists_prs_last_newest_first_marks_the_opened_one_and_names
     assert "Middle change" in marked[0]
 
 
-def test_prs_never_change_the_needs_you_count_or_draw_a_line_that_reads_as_waiting() -> None:
+def test_only_asked_prs_add_to_needs_you_and_pr_text_never_draws_a_line_that_reads_as_waiting() -> None:
     prs = [
-        listed(1, "1 needs you", author="2 need you"),
-        listed(2, "x\r\n3 need you", author="bea\n4 needs you"),
-        *(listed(10 + n, f"{'w' * n} 1 needs you", author=f"{'w' * n} 1 needs you") for n in range(1, 60)),
+        listed(1, "1 needs you", author="2 need you", asked=True),
+        listed(2, "x\r\n3 need you", author="bea\n4 needs you", asked=True),
+        *(
+            listed(10 + n, f"{'w' * n} 1 needs you", author=f"{'w' * n} 1 needs you", asked=n % 2 == 0)
+            for n in range(1, 60)
+        ),
     ]
     listings = listings_of(repo("acme/app", "Acme", *prs))
     tasks = [make_task(1, status="todo")]
@@ -550,20 +564,23 @@ def test_prs_never_change_the_needs_you_count_or_draw_a_line_that_reads_as_waiti
     for view in views:
         for cols in range(11, 81):
             rows = screen.frame(view, tasks, cols, 400, NOW, listings)
-            assert rows[0].startswith("1 needs you")
+            assert rows[0].startswith("32 need you")
             assert [index for index, row in enumerate(rows) if WAITING.search(row)] == [0], cols
 
 
 def test_a_pr_listed_twice_is_counted_and_shown_once() -> None:
-    twice = listed(2, "Twice listed")
+    twice = listed(2, "Twice listed", asked=True)
     listings = listings_of(
         repo("acme/app", "Acme", twice, listed(1, "Older change", "2026-12-01T10:00:00+00:00"), twice),
         repo("acme/fork", "Acme", twice),
+        repo("beta/app", "Beta", twice),
     )
     overview = screen.frame(view_at("overview"), [], 80, 20, NOW, listings)
-    assert overview[2].split()[-1] == "2"
+    assert overview[0].startswith("1 needs you")
+    assert overview[2].split()[-2:] == ["1", "1"]
+    assert overview[3].split()[-2:] == ["1", "·"]
     rows = screen.frame(model.ViewState(project="Acme", project_open=True), [], 80, 20, NOW, listings)
-    assert "prs (2)" in "\n".join(rows)
+    assert outline(rows) == ["asked (1)", "prs (1)"]
     assert sum("Twice listed" in row for row in rows) == 1
     assert [pr.url for _, pr in model.waiting_prs(listings, "Acme")] == [f"{PR_URL}2", f"{PR_URL}1"]
 
@@ -597,8 +614,8 @@ def test_each_unread_repo_takes_one_line_cut_to_the_width(cols: int) -> None:
 @pytest.mark.parametrize(
     ("cols", "header"),
     [
-        (48, ["project", "me", "blocked", "review", "running", "later", "prs"]),
-        (47, ["project", "me", "blk", "rev", "run", "ltr", "prs"]),
+        (54, ["project", "me", "blocked", "review", "running", "later", "asked", "prs"]),
+        (53, ["project", "me", "blk", "rev", "run", "ltr", "ask", "prs"]),
     ],
 )
 def test_overview_shortens_the_headers_when_project_names_would_get_under_ten_characters(
@@ -606,11 +623,12 @@ def test_overview_shortens_the_headers_when_project_names_would_get_under_ten_ch
 ) -> None:
     name = "Abcdefghij"
     tasks = bucketed(name, 1, me=1, blocked=2, review=3, running=4, later=5)
-    rows = screen.frame(view_at("overview", project=name), tasks, cols, 10, NOW)
+    listings = listings_of(repo("acme/app", name, listed(1, "one", asked=True)))
+    rows = screen.frame(view_at("overview", project=name), tasks, cols, 10, NOW, listings)
     assert rows[1].split() == header
-    assert rows[2][1:].split() == [name, "1", "2", "3", "4", "5", "·"]
+    assert rows[2][1:].split() == [name, "1", "2", "3", "4", "5", "1", "·"]
     ends = [match.end() for match in re.finditer(r"\S+", rows[1])][1:]
-    assert [match.end() for match in re.finditer(r"\S+", rows[2])][-6:] == ends
+    assert [match.end() for match in re.finditer(r"\S+", rows[2])][-7:] == ends
 
 
 @pytest.mark.parametrize(
