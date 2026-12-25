@@ -284,6 +284,10 @@ def _own_in(listings: Sequence[Listing], project: str) -> dict[str, tuple[str, O
     return _own(listing for listing in listings if listing.project == project)
 
 
+def _unlinked(own: dict[str, tuple[str, OwnPr]], linked: set[str]) -> list[tuple[str, OwnPr]]:
+    return [pair for key, pair in own.items() if key not in linked]
+
+
 def linked_prs(task: Task, listings: Sequence[Listing]) -> list[OwnPr]:
     linked = _linked([task])
     return [pr for key, (_, pr) in _own(listings).items() if key in linked]
@@ -372,7 +376,7 @@ def needs_you(task: Task, now: datetime) -> bool:
 def count(tasks: list[Task], now: datetime, listings: Sequence[Listing] = ()) -> int:
     fresh = [listing for listing in listings if not listing.stale]
     asked = {pr.url for listing in fresh for pr in listing.prs if pr.asked}
-    unlinked = _own(fresh).keys() - _linked(tasks)
+    unlinked = _unlinked(_own(fresh), _linked(tasks))
     return sum(bucket(task, now, fresh) == "me" for task in tasks) + len(asked) + len(unlinked)
 
 
@@ -433,7 +437,7 @@ def grouped(tasks: list[Task], now: datetime, listings: Sequence[Listing] = ()) 
     listed = {
         listing.project
         for listing in listings
-        if listing.prs or listing.error is not None or _own([listing]).keys() - linked
+        if listing.prs or listing.error is not None or _unlinked(_own([listing]), linked)
     }
     groups: dict[str, dict[str, list[Task]]] = {
         project: {name: [] for name in BUCKETS}
@@ -450,10 +454,9 @@ def sections(tasks: list[Task], now: datetime, listings: Sequence[Listing] = ())
     linked = _linked(tasks)
     found: dict[str, dict[str, list[Row]]] = {}
     for project, buckets in grouped(tasks, now, listings).items():
-        unlinked = [pair for key, pair in _own_in(listings, project).items() if key not in linked]
         waiting = waiting_prs(listings, project)
         rows: dict[str, list[Row]] = {name: [*bucketed] for name, bucketed in buckets.items()}
-        rows["me"] += unlinked
+        rows["me"] += _unlinked(_own_in(listings, project), linked)
         rows["asked"] = [(repo, pr) for repo, pr in waiting if pr.asked]
         rows["prs"] = [(repo, pr) for repo, pr in waiting if not pr.asked]
         found[project] = rows

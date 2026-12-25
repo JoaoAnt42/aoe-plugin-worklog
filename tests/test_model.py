@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.builders import own_pr, repo
+from tests.builders import listings_of, own_pr, repo
 from worklog_terminal import model
 
 NOON = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
@@ -708,12 +708,6 @@ def test_view_state_tracks_the_open_project_and_drops_the_needs_you_filter() -> 
 
 
 MINE = "https://github.com/acme/app/pull/7"
-
-
-def listings_of(*repos: dict) -> list[model.Listing]:
-    parsed = model.parse_to_review(json.dumps({"repos": list(repos)}))
-    assert isinstance(parsed, list)
-    return parsed
 
 
 @pytest.mark.parametrize(

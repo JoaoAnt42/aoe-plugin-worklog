@@ -1,4 +1,3 @@
-import json
 import re
 import tomllib
 import unicodedata
@@ -7,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.builders import own_pr, repo
+from tests.builders import listings_of, own_pr, repo
 from worklog_terminal import model, screen, text
 
 NOW = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
@@ -484,12 +483,6 @@ def listed(
     }
 
 
-def listings_of(*repos: dict) -> list[model.Listing]:
-    parsed = model.parse_to_review(json.dumps({"repos": list(repos)}))
-    assert isinstance(parsed, list)
-    return parsed
-
-
 def test_overview_counts_prs_per_project_and_gives_a_row_to_one_with_only_prs_or_a_read_error() -> None:
     without_asked = listed(2, "two")
     del without_asked["asked"]
@@ -567,7 +560,7 @@ def test_asked_prs_and_prs_of_mine_add_to_needs_you_and_no_pr_text_draws_a_line_
     details = [
         model.ViewState(project="Acme", project_open=True, detail=True, selected=pr["url"]) for pr in (*prs, *mine)
     ]
-    views = [view_at("overview"), view_at("project", 1), *details]
+    views = [view_at("overview"), view_at("project", 1), view_at("detail", 2), *details]
     assert "1 needs you" in "\n".join(screen.frame(views[1], tasks, 200, 400, NOW, listings)[1:])
     for view in views:
         for cols in range(11, 81):
@@ -680,7 +673,10 @@ def test_a_task_linking_my_prs_is_listed_under_me_once_with_a_line_for_each_pr(p
     assert "PR #8: feedback not delivered: launch cap" in shown
     assert "change" not in "\n".join(rows)
     assert rows[0].startswith("1 needs you")
-    assert [count for count in overview_me_counts(tasks, listings).values() if count != "·"] == ["1"]
+    assert overview_me_counts(tasks, listings) == {project: "1"}
+    detail = [row.strip() for row in screen.frame(view_at("detail", 1, project=project), tasks, 80, 20, NOW, listings)]
+    assert "PR #7: red CI after 3 rounds" in detail
+    assert "PR #8: feedback not delivered: launch cap" in detail
 
 
 def test_a_pr_of_mine_that_no_task_links_is_one_row_under_me_and_gives_its_project_a_row() -> None:

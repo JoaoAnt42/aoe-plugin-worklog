@@ -46,7 +46,7 @@ A task counts once if any of these is true:
 - it has `waiting` set
 - it links one of [your PRs whose feedback reached no session](#your-prs-whose-feedback-reached-no-session)
 
-Each pull request under `asked` also counts once, and so does each of those PRs of yours that no task links. In a list over 1 hour old, neither counts, and a task counts only for the other reasons above. Other pull requests don't count. Blockers don't count either, because they wait on someone else.
+Each pull request under `asked` also counts once, and so does each of those PRs of yours that no task links. In a list over 1 hour old, neither counts, though your PRs stay under `me`, and a task counts only for the other reasons above. Other pull requests don't count. Blockers don't count either, because they wait on someone else.
 
 ## PRs that wait for your review
 
@@ -73,7 +73,6 @@ PR Sweep also writes your own pull requests to `to-review.json`, under `mine`, w
 - A PR that no task links gets its own row under `me` in the repo's project, with the same line under its title. A project with no tasks still gets a row.
 - A link matches the PR's URL even if the case or a trailing slash differs.
 - `Enter` on such a row shows its title, repo, reason and URL.
-- In a list over 1 hour old they stay under `me`, but don't add to `N needs you`.
 
 ## Keys
 

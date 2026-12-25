@@ -223,7 +223,7 @@ class App:
         return model.sections(self._tasks, self._now(), self._listings)
 
     def _projects(self) -> list[str]:
-        return list(self._sections())
+        return list(model.grouped(self._tasks, self._now(), self._listings))
 
     def _ids(self) -> list[int | str]:
         found = self._sections().get(self.view.project or "", {})
