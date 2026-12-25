@@ -67,7 +67,7 @@ PR Sweep decides which pull requests are listed. Worklog reads the file from `$X
 
 ## Your PRs whose feedback reached no session
 
-PR Sweep also writes your own pull requests to `to-review.json`, under `mine`, when their review feedback or red CI reached no session. You need a PR Sweep newer than 0.12.1 for this, and `worklog_project` set on the repo. With an older PR Sweep, nothing changes.
+PR Sweep also writes your own pull requests to `to-review.json`, under `mine`, when their review feedback, red CI or merge conflict reached no session. You need a PR Sweep newer than 0.12.1 for this, and `worklog_project` set on the repo. With an older PR Sweep, nothing changes.
 
 - A task that links such a PR moves to `me`, whichever project the task is in. It shows one `PR #<n>: <reason>` line per PR, under its title and in its detail.
 - A PR that no task links gets its own row under `me` in the repo's project, with the same line under its title. A project with no tasks still gets a row.
