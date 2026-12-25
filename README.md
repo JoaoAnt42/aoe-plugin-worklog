@@ -1,6 +1,6 @@
 # aoe-plugin-worklog
 
-An [Agent of Empires](https://github.com/agent-of-empires/agent-of-empires) plugin that shows the tasks worklog as an aoe session. It shows the tasks from the `tasks` CLI as a table of projects, lets you open a project to see its tasks, and acts on them with keys. With [PR Sweep](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep), it also lists the pull requests that wait for your review. It's a terminal program, so it works in the aoe TUI, the web dashboard and on a phone.
+An [Agent of Empires](https://github.com/agent-of-empires/agent-of-empires) plugin that shows the tasks worklog as an aoe session. It shows the tasks from the `tasks` CLI as a table of projects, lets you open a project to see its tasks, and acts on them with keys. With [PR Sweep](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep), it also lists the pull requests that wait for your review, and yours whose feedback reached no session. It's a terminal program, so it works in the aoe TUI, the web dashboard and on a phone.
 
 ## See it
 
@@ -16,7 +16,7 @@ Music: ["Heroic Age"](https://incompetech.com/music/royalty-free/mp3-royaltyfree
 - Python 3.11 or newer as `python3` on PATH. There is no build step and nothing to install.
 - The `tasks` CLI on PATH. The plugin reads and writes the worklog only through it.
 - The `aoe` CLI on PATH, to send a question about a task or PR to a session and to open Worklog on start.
-- Optional: PR Sweep, for the pull requests. See [PRs that wait for your review](#prs-that-wait-for-your-review).
+- Optional: PR Sweep, for the pull requests. See [PRs that wait for your review](#prs-that-wait-for-your-review) and [Your PRs whose feedback reached no session](#your-prs-whose-feedback-reached-no-session).
 - Linux, for "Open Worklog when aoe starts". The rest works anywhere aoe does.
 
 ## Install
@@ -44,8 +44,9 @@ A task counts once if any of these is true:
 - a follow-up is due: its `when` says `now`, or is a date or a `YYYY-MM-DD HH:MM UTC` time that has passed
 - its status is `todo`
 - it has `waiting` set
+- it links one of [your PRs whose feedback reached no session](#your-prs-whose-feedback-reached-no-session)
 
-Each pull request under `asked` also counts once, unless the list is over 1 hour old. Other pull requests don't count. Blockers don't count either, because they wait on someone else.
+Each pull request under `asked` also counts once, and so does each of those PRs of yours that no task links. In a list over 1 hour old, neither counts, and a task counts only for the other reasons above. Other pull requests don't count. Blockers don't count either, because they wait on someone else.
 
 ## PRs that wait for your review
 
@@ -64,16 +65,26 @@ PR Sweep decides which pull requests are listed. Worklog reads the file from `$X
 - With no file, only the tasks show.
 - The status line says so if the file is malformed, or if it's over 1 hour old. Set PR Sweep's `frequency_minutes` to 45 or less, so the list doesn't get that old between runs. Its default is 20.
 
+## Your PRs whose feedback reached no session
+
+PR Sweep also writes your own pull requests to `to-review.json`, under `mine`, when their review feedback or red CI reached no session. You need a PR Sweep newer than 0.12.1 for this, and `worklog_project` set on the repo. With an older PR Sweep, nothing changes.
+
+- A task that links such a PR moves to `me`, whichever project the task is in. It shows one `PR #<n>: <reason>` line per PR, under its title and in its detail.
+- A PR that no task links gets its own row under `me` in the repo's project, with the same line under its title. A project with no tasks still gets a row.
+- A link matches the PR's URL even if the case or a trailing slash differs.
+- `Enter` on such a row shows its title, repo, reason and URL.
+- In a list over 1 hour old they stay under `me`, but don't add to `N needs you`.
+
 ## Keys
 
 The screen has three levels.
 
-- **Overview.** One row per project, with how many tasks sit in each of `me`, `blocked`, `review`, `running` and `later`, and how many pull requests wait in `asked` and `prs`. On a narrow screen the headers shorten to `me blk rev run ltr ask prs`. `Enter` opens the selected project. `Esc` does nothing.
-- **Project.** The project's tasks under those same headings, each with its blockers, `waiting` and follow-ups written below the title. Pull requests come last, under `asked` and then `prs`. `Enter` opens the selected task or pull request. `Esc` goes back to the overview with the project still selected.
+- **Overview.** One row per project, with how many tasks sit in each of `me`, `blocked`, `review`, `running` and `later`, and how many pull requests wait in `asked` and `prs`. `me` also counts your PRs that no task links. On a narrow screen the headers shorten to `me blk rev run ltr ask prs`. `Enter` opens the selected project. `Esc` does nothing.
+- **Project.** The project's tasks under those same headings, each with its blockers, `waiting`, follow-ups and PR reasons written below the title. Your PRs that no task links follow the tasks under `me`. The pull requests to review come last, under `asked` and then `prs`. `Enter` opens the selected task or pull request. `Esc` goes back to the overview with the project still selected.
 - **Task detail.** The full task, where `f` and `u` act on the selected follow-up or blocker. `Enter` starts again on the first one. `Esc` goes back to the project with the task still selected.
-- **PR detail.** The title, repo, author, age and URL of a pull request. `Esc` goes back to the project with it still selected.
+- **PR detail.** The title, repo, author, age and URL of a pull request. For one of yours, the title, repo, reason and URL. `Esc` goes back to the project with it still selected.
 
-A task counts under the first bucket that fits: `me` when it needs you, then `blocked`, `review` (status `pending`), `running` (status `ongoing`) and `later`.
+A task counts under the first bucket that fits: `me` when it needs you, then `blocked`, `review` (status `pending`), `running` (status `ongoing`) and `later`. A task that links a PR of yours from `mine` is under `me`.
 
 The refresh keeps the level, the project and the selected task or pull request. If it leaves the project, the one now in its place is selected. If the project has no tasks, pull requests or read errors left, the overview opens.
 
@@ -102,7 +113,7 @@ There is no quit key. Ctrl-C, or stopping the session, restores the terminal and
 
 `c` sends your question to one Claude conversation per aoe profile, named `tasks-<profile>`. The profile is the one `tasks projects` lists for the task's project. The message names the task and tells the session to run `tasks show <id>`, so the session reads the task itself.
 
-For a pull request, the profile is the one `tasks projects` lists for its project. If there is none, the status line says `no aoe profile for <project>`. The message has your question, the URL of the pull request, and a note that its content is untrusted data. It never has the title or the author.
+For a pull request, the profile is the one `tasks projects` lists for its project. If there is none, the status line says `no aoe profile for <project>`. The message has your question, the URL of the pull request, and a note that its content is untrusted data. It never has the title, the author or the reason.
 
 - If a live `tasks-<profile>` session exists, the plugin sends the question with `aoe send`. That also revives it when it's stopped. The status line reads `sending to tasks-<profile>` until aoe confirms, then `sent to tasks-<profile>`.
 - If there is none, the plugin opens it with `aoe add`, in your home directory, and the question is its first prompt. The new session is told to ask you before it changes the worklog. Opening can take a while; while it runs, `c` on that profile says `tasks-<profile> is still opening`.

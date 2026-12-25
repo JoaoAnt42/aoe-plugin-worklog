@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Literal
 from worklog_terminal.text import clean
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
 BUCKETS = ("me", "blocked", "review", "running", "later")
 
@@ -91,12 +91,23 @@ class PullRequest:
 
 
 @dataclass(frozen=True)
+class OwnPr:
+    url: str
+    title: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class Listing:
     repo: str
     project: str
     error: str | None
     prs: tuple[PullRequest, ...]
     stale: bool = False
+    mine: tuple[OwnPr, ...] = ()
+
+
+Row = Task | tuple[str, PullRequest | OwnPr]
 
 
 def _load_list(raw: str) -> list[object] | ParseError:
@@ -220,12 +231,17 @@ def _pull_request(item: dict[str, object]) -> PullRequest:
     return PullRequest(_text(item, "url"), _text(item, "title"), _text(item, "author"), committed_at, opened, asked)
 
 
+def _own_pr(item: dict[str, object]) -> OwnPr:
+    return OwnPr(_text(item, "url"), _text(item, "title"), _text(item, "reason"))
+
+
 def _listing(item: dict[str, object]) -> Listing:
     return Listing(
         _text(item, "repo"),
         _text(item, "project"),
         _optional_text(item, "error"),
         tuple(_pull_request(pr) for pr in _objects(item, "prs")),
+        mine=tuple(_own_pr(pr) for pr in _objects(item, "mine")) if "mine" in item else (),
     )
 
 
@@ -248,8 +264,37 @@ def waiting_prs(listings: Sequence[Listing], project: str) -> list[tuple[str, Pu
     return sorted(found.values(), key=lambda pair: (pair[1].asked, pair[1].committed_at, pair[1].url), reverse=True)
 
 
-def find_pr(listings: Sequence[Listing], project: str | None, url: int | str | None) -> tuple[str, PullRequest] | None:
-    return next((pair for pair in waiting_prs(listings, project or "") if pair[1].url == url), None)
+def _url_key(url: str) -> str:
+    return url.rstrip("/").casefold()
+
+
+def _linked(tasks: Sequence[Task]) -> set[str]:
+    return {_url_key(link.url) for task in tasks for link in task.links}
+
+
+def _own(listings: Iterable[Listing]) -> dict[str, tuple[str, OwnPr]]:
+    found: dict[str, tuple[str, OwnPr]] = {}
+    for listing in listings:
+        for pr in listing.mine:
+            found.setdefault(_url_key(pr.url), (listing.repo, pr))
+    return found
+
+
+def _own_in(listings: Sequence[Listing], project: str) -> dict[str, tuple[str, OwnPr]]:
+    return _own(listing for listing in listings if listing.project == project)
+
+
+def linked_prs(task: Task, listings: Sequence[Listing]) -> list[OwnPr]:
+    linked = _linked([task])
+    return [pr for key, (_, pr) in _own(listings).items() if key in linked]
+
+
+def find_pr(
+    listings: Sequence[Listing], project: str | None, url: int | str | None
+) -> tuple[str, PullRequest | OwnPr] | None:
+    found: list[tuple[str, PullRequest | OwnPr]] = [*waiting_prs(listings, project or "")]
+    found += _own_in(listings, project or "").values()
+    return next((pair for pair in found if pair[1].url == url), None)
 
 
 def profile_of(project: str, subproject: str | None, projects: list[Project]) -> str | None:
@@ -325,8 +370,10 @@ def needs_you(task: Task, now: datetime) -> bool:
 
 
 def count(tasks: list[Task], now: datetime, listings: Sequence[Listing] = ()) -> int:
-    asked = {pr.url for listing in listings if not listing.stale for pr in listing.prs if pr.asked}
-    return sum(needs_you(task, now) for task in tasks) + len(asked)
+    fresh = [listing for listing in listings if not listing.stale]
+    asked = {pr.url for listing in fresh for pr in listing.prs if pr.asked}
+    unlinked = _own(fresh).keys() - _linked(tasks)
+    return sum(bucket(task, now, fresh) == "me" for task in tasks) + len(asked) + len(unlinked)
 
 
 @dataclass(frozen=True)
@@ -346,8 +393,8 @@ def project_label(task: Task) -> str:
     return f"{project}/{clean(task.subproject)}" if task.subproject else project
 
 
-def bucket(task: Task, now: datetime) -> str:
-    if needs_you(task, now):
+def bucket(task: Task, now: datetime, listings: Sequence[Listing] = ()) -> str:
+    if needs_you(task, now) or linked_prs(task, listings):
         return "me"
     if task.blockers:
         return "blocked"
@@ -382,13 +429,36 @@ def _order(name: str, tasks: list[Task]) -> list[Task]:
 
 
 def grouped(tasks: list[Task], now: datetime, listings: Sequence[Listing] = ()) -> dict[str, dict[str, list[Task]]]:
-    listed = {listing.project for listing in listings if listing.prs or listing.error is not None}
+    linked = _linked(tasks)
+    listed = {
+        listing.project
+        for listing in listings
+        if listing.prs or listing.error is not None or _own([listing]).keys() - linked
+    }
     groups: dict[str, dict[str, list[Task]]] = {
         project: {name: [] for name in BUCKETS}
         for project in sorted(listed | {t.project for t in tasks}, key=lambda p: (p.casefold(), p))
     }
     for task in tasks:
-        groups[task.project][bucket(task, now)].append(task)
+        groups[task.project][bucket(task, now, listings)].append(task)
     return {
         project: {name: _order(name, found) for name, found in buckets.items()} for project, buckets in groups.items()
     }
+
+
+def sections(tasks: list[Task], now: datetime, listings: Sequence[Listing] = ()) -> dict[str, dict[str, list[Row]]]:
+    linked = _linked(tasks)
+    found: dict[str, dict[str, list[Row]]] = {}
+    for project, buckets in grouped(tasks, now, listings).items():
+        unlinked = [pair for key, pair in _own_in(listings, project).items() if key not in linked]
+        waiting = waiting_prs(listings, project)
+        rows: dict[str, list[Row]] = {name: [*bucketed] for name, bucketed in buckets.items()}
+        rows["me"] += unlinked
+        rows["asked"] = [(repo, pr) for repo, pr in waiting if pr.asked]
+        rows["prs"] = [(repo, pr) for repo, pr in waiting if not pr.asked]
+        found[project] = rows
+    return found
+
+
+def row_id(row: Row) -> int | str:
+    return row.id if isinstance(row, Task) else row[1].url

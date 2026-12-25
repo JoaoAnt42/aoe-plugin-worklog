@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
     from datetime import datetime
 
-    from worklog_terminal.model import Listing, PullRequest, Task, ViewState
+    from worklog_terminal.model import Listing, OwnPr, PullRequest, Task, ViewState
 
 SELECTED = ">"
 UNSELECTED = " "
@@ -33,7 +33,7 @@ def _counts(names: Sequence[str], values: Iterable[str]) -> str:
 
 
 def _overview(view: ViewState, tasks: list[Task], cols: int, now: datetime, listings: Sequence[Listing]) -> Body:
-    groups = model.grouped(tasks, now, listings)
+    groups = model.sections(tasks, now, listings)
     if not groups:
         return [], ["no tasks"], None
     names = COLUMNS
@@ -43,24 +43,26 @@ def _overview(view: ViewState, tasks: list[Task], cols: int, now: datetime, list
     room = max(cols - 2 - cells(labels), 0)
     header = f"{UNSELECTED} {pad('project', room)}{labels}"
     lines = []
-    for project, buckets in groups.items():
-        waiting = model.waiting_prs(listings, project)
-        asked = sum(pr.asked for _, pr in waiting)
-        sizes = [*map(len, buckets.values()), asked, len(waiting) - asked]
+    for project, found in groups.items():
         arrow = SELECTED if project == view.project else UNSELECTED
-        counts = _counts(names, [str(size) if size else "·" for size in sizes])
+        counts = _counts(names, [str(len(rows)) if rows else "·" for rows in found.values()])
         lines.append(f"{arrow} {pad(clean(project), room)}{counts}")
     focus = next((index for index, project in enumerate(groups) if project == view.project), None)
     return [header], lines, None if focus is None else (focus, 1)
 
 
-def _task_lines(task: Task, cols: int, now: datetime) -> list[str]:
+def _reason(pr: OwnPr) -> str:
+    return f"PR #{clean(pr.url.rstrip('/').rsplit('/', 1)[-1])}: {clean(pr.reason)}"
+
+
+def _task_lines(task: Task, cols: int, now: datetime, listings: Sequence[Listing]) -> list[str]:
     entries = [f"{clean(b.who)}: {clean(b.what)} · since {clean(b.since) or '?'}" for b in task.blockers]
     if task.waiting:
         entries.append(f"waiting: {clean(task.waiting)}")
     entries += [
         f"{clean(f.when)}: {clean(f.what)}" + (" [due]" if model.is_due(f, now) else "") for f in task.followups
     ]
+    entries += [_reason(pr) for pr in model.linked_prs(task, listings)]
     return _indented(entries, cols)
 
 
@@ -75,34 +77,25 @@ def _byline(repo: str, pr: PullRequest) -> str:
 
 def _project_view(view: ViewState, tasks: list[Task], cols: int, now: datetime, listings: Sequence[Listing]) -> Body:
     project = view.project or ""
-    buckets = model.grouped(tasks, now).get(project, {})
     lines: list[str] = []
     span: tuple[int, int] | None = None
-    for name in model.BUCKETS:
-        found = buckets.get(name, [])
+    for name, found in model.sections(tasks, now, listings).get(project, {}).items():
         if not found:
             continue
         lines.append(f"  {name} ({len(found)})")
-        for task in found:
+        for row in found:
             start = len(lines)
-            sub = f"[{clean(task.subproject)}] " if task.subproject else ""
-            arrow = SELECTED if task.id == view.selected else UNSELECTED
-            lines.append(f"{arrow}   #{task.id} {sub}{clean(task.title)}")
-            lines.extend(_task_lines(task, cols, now))
-            if task.id == view.selected:
-                span = (start, len(lines) - start)
-    waiting = model.waiting_prs(listings, project)
-    for name, asked in (("asked", True), ("prs", False)):
-        prs = [(repo, pr) for repo, pr in waiting if pr.asked is asked]
-        if not prs:
-            continue
-        lines.append(f"  {name} ({len(prs)})")
-        for repo, pr in prs:
-            start = len(lines)
-            arrow = SELECTED if pr.url == view.selected else UNSELECTED
-            lines.append(f"{arrow}   {clean(pr.title)}")
-            lines.extend(_indented([_byline(repo, pr)], cols))
-            if pr.url == view.selected:
+            selected = model.row_id(row) == view.selected
+            arrow = SELECTED if selected else UNSELECTED
+            if isinstance(row, model.Task):
+                sub = f"[{clean(row.subproject)}] " if row.subproject else ""
+                lines.append(f"{arrow}   #{row.id} {sub}{clean(row.title)}")
+                lines.extend(_task_lines(row, cols, now, listings))
+            else:
+                repo, pr = row
+                lines.append(f"{arrow}   {clean(pr.title)}")
+                lines.extend(_indented([_reason(pr) if isinstance(pr, model.OwnPr) else _byline(repo, pr)], cols))
+            if selected:
                 span = (start, len(lines) - start)
     lines.extend(
         DETAIL_INDENT + fit(f"could not read {clean(r.repo)}: {clean(r.error)}", cols - len(DETAIL_INDENT))
@@ -116,12 +109,13 @@ def _entry(index: int, chosen: int, text: str) -> str:
     return f"{SELECTED if index == chosen else UNSELECTED}   {text}"
 
 
-def _detail(view: ViewState, task: Task, cols: int, now: datetime) -> Body:
+def _detail(view: ViewState, task: Task, cols: int, now: datetime, listings: Sequence[Listing]) -> Body:
     lines = [f"#{task.id} {clean(task.title)}", f"{model.project_label(task)}  {clean(task.status)}"]
     if task.waiting:
         lines.append(f"waiting: {clean(task.waiting)}")
     if task.plan:
         lines.append(f"plan: {clean(task.plan)}")
+    lines.extend(_indented([_reason(pr) for pr in model.linked_prs(task, listings)], cols))
     for link in task.links:
         label = f"  {clean(link.label)}" if link.label else ""
         target = f"{clean(link.url)}{label}"
@@ -140,11 +134,13 @@ def _detail(view: ViewState, task: Task, cols: int, now: datetime) -> Body:
     return [], lines, None if focus is None else (focus, 1)
 
 
-def _pr_detail(repo: str, pr: PullRequest, cols: int, now: datetime) -> Body:
-    days = max((now - pr.committed_at).days, 0)
-    age = f"newest commit {days} day{'' if days == 1 else 's'} ago"
-    entries = [clean(pr.title), _byline(repo, pr), age, clean(pr.url)]
-    return [], _indented(entries, cols), None
+def _pr_detail(repo: str, pr: PullRequest | OwnPr, cols: int, now: datetime) -> Body:
+    if isinstance(pr, model.OwnPr):
+        about = [clean(repo), _reason(pr)]
+    else:
+        days = max((now - pr.committed_at).days, 0)
+        about = [_byline(repo, pr), f"newest commit {days} day{'' if days == 1 else 's'} ago"]
+    return [], _indented([clean(pr.title), *about, clean(pr.url)], cols), None
 
 
 def _focus(span: tuple[int, int] | None, height: int) -> int | None:
@@ -179,7 +175,7 @@ def frame(  # noqa: PLR0913, PLR0917
     task = next((t for t in tasks if t.id == view.selected), None) if opened else None
     found = model.find_pr(listings, view.project, view.selected) if opened else None
     if task:
-        fixed, lines, span = _detail(view, task, cols, now)
+        fixed, lines, span = _detail(view, task, cols, now, listings)
     elif found:
         fixed, lines, span = _pr_detail(*found, cols, now)
     elif view.project_open:
