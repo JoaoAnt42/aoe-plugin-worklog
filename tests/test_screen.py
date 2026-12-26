@@ -1,4 +1,3 @@
-import json
 import re
 import tomllib
 import unicodedata
@@ -7,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.builders import repo
+from tests.builders import listings_of, own_pr, repo
 from worklog_terminal import model, screen, text
 
 NOW = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
@@ -484,12 +483,6 @@ def listed(
     }
 
 
-def listings_of(*repos: dict) -> list[model.Listing]:
-    parsed = model.parse_to_review(json.dumps({"repos": list(repos)}))
-    assert isinstance(parsed, list)
-    return parsed
-
-
 def test_overview_counts_prs_per_project_and_gives_a_row_to_one_with_only_prs_or_a_read_error() -> None:
     without_asked = listed(2, "two")
     del without_asked["asked"]
@@ -547,7 +540,7 @@ def test_project_view_lists_asked_then_prs_newest_first_marks_the_opened_one_and
     assert "Middle change" in marked[0]
 
 
-def test_only_asked_prs_add_to_needs_you_and_pr_text_never_draws_a_line_that_reads_as_waiting() -> None:
+def test_asked_prs_and_prs_of_mine_add_to_needs_you_and_no_pr_text_draws_a_line_that_reads_as_waiting() -> None:
     prs = [
         listed(1, "1 needs you", author="2 need you", asked=True),
         listed(2, "x\r\n3 need you", author="bea\n4 needs you", asked=True),
@@ -556,15 +549,23 @@ def test_only_asked_prs_add_to_needs_you_and_pr_text_never_draws_a_line_that_rea
             for n in range(1, 60)
         ),
     ]
-    listings = listings_of(repo("acme/app", "Acme", *prs))
-    tasks = [make_task(1, status="todo")]
-    details = [model.ViewState(project="Acme", project_open=True, detail=True, selected=pr["url"]) for pr in prs]
-    views = [view_at("overview"), view_at("project", 1), *details]
+    linked = own_pr(f"{PR_URL}99", "1 needs you", "z\n5 need you " + "1 needs you " * 20)
+    mine = [
+        own_pr(f"{PR_URL}101", "1 needs you", "2 need you"),
+        own_pr(f"{PR_URL}102", "x\r\n3 need you", "y\n4 needs you"),
+        own_pr(f"{PR_URL}103", "1 needs you " * 20, "w 1 needs you " * 20),
+    ]
+    listings = listings_of(repo("acme/app", "Acme", *prs, mine=[linked, *mine]))
+    tasks = [make_task(1, status="todo"), make_task(2, status="pending", links=(model.Link(linked["url"], None),))]
+    details = [
+        model.ViewState(project="Acme", project_open=True, detail=True, selected=pr["url"]) for pr in (*prs, *mine)
+    ]
+    views = [view_at("overview"), view_at("project", 1), view_at("detail", 2), *details]
     assert "1 needs you" in "\n".join(screen.frame(views[1], tasks, 200, 400, NOW, listings)[1:])
     for view in views:
         for cols in range(11, 81):
             rows = screen.frame(view, tasks, cols, 400, NOW, listings)
-            assert rows[0].startswith("32 need you")
+            assert rows[0].startswith("36 need you")
             assert [index for index, row in enumerate(rows) if WAITING.search(row)] == [0], cols
 
 
@@ -645,3 +646,53 @@ def test_pr_detail_says_the_age_of_the_newest_commit_in_days(committed_at: str, 
     view = model.ViewState(project="Acme", project_open=True, detail=True, selected=f"{PR_URL}1")
     rows = screen.frame(view, [], 80, 20, NOW, listings)
     assert age in [row.strip() for row in rows]
+
+
+def overview_me_counts(tasks: list[model.Task], listings: list[model.Listing]) -> dict[str, str]:
+    rows = screen.frame(model.ViewState(), tasks, 80, 20, NOW, listings)
+    return {row.split()[0]: row.split()[1] for row in rows[2:-1] if row.strip()}
+
+
+@pytest.mark.parametrize(
+    ("project", "status"),
+    [("Acme", "pending"), ("Zeta", "pending"), ("Acme", "todo")],
+    ids=["same-project", "other-project", "already-needs-you"],
+)
+def test_a_task_linking_my_prs_is_listed_under_me_once_with_a_line_for_each_pr(project: str, status: str) -> None:
+    links = (model.Link(f"{PR_URL}7", None), model.Link(f"{PR_URL}8", None))
+    tasks = [make_task(1, project=project, status=status, links=links)]
+    mine = [
+        own_pr(f"{PR_URL}7", "First change", "red CI after 3 rounds"),
+        own_pr(f"{PR_URL}8", "Second change", "feedback not delivered: launch cap"),
+    ]
+    listings = listings_of(repo("acme/app", "Acme", mine=mine))
+    rows = screen.frame(view_at("project", 1, project=project), tasks, 80, 20, NOW, listings)
+    assert outline(rows) == ["me (1)", 1]
+    shown = [row.strip() for row in rows]
+    assert "PR #7: red CI after 3 rounds" in shown
+    assert "PR #8: feedback not delivered: launch cap" in shown
+    assert "change" not in "\n".join(rows)
+    assert rows[0].startswith("1 needs you")
+    assert overview_me_counts(tasks, listings) == {project: "1"}
+    detail = [row.strip() for row in screen.frame(view_at("detail", 1, project=project), tasks, 80, 20, NOW, listings)]
+    assert "PR #7: red CI after 3 rounds" in detail
+    assert "PR #8: feedback not delivered: launch cap" in detail
+
+
+def test_a_pr_of_mine_that_no_task_links_is_one_row_under_me_and_gives_its_project_a_row() -> None:
+    twice = own_pr(f"{PR_URL}7", "Listed twice")
+    listings = listings_of(
+        repo("acme/app", "Acme", mine=[twice, twice]),
+        repo("acme/fork", "Acme", mine=[twice]),
+        repo("beta/app", "Beta", mine=[own_pr(f"{PR_URL}8", "Without tasks")]),
+    )
+    tasks = [make_task(1, status="todo")]
+    assert screen.frame(view_at("overview"), tasks, 80, 20, NOW, listings)[0].startswith("3 need you")
+    assert overview_me_counts(tasks, listings) == {"Acme": "2", "Beta": "1"}
+    rows = screen.frame(view_at("project", 1), tasks, 80, 20, NOW, listings)
+    assert outline(rows) == ["me (2)", 1]
+    assert sum("Listed twice" in row for row in rows) == 1
+    alone = screen.frame(model.ViewState(project="Beta", project_open=True), tasks, 80, 20, NOW, listings)
+    assert outline(alone) == ["me (1)"]
+    assert any("Without tasks" in row for row in alone)
+    assert any("PR #8: feedback not delivered: launch cap" in row for row in alone)

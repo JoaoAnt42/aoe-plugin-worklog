@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.builders import listings_of, own_pr, repo
 from worklog_terminal import model
 
 NOON = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
@@ -704,3 +705,35 @@ def test_view_state_tracks_the_open_project_and_drops_the_needs_you_filter() -> 
     assert not hasattr(view, "needs_you_only")
     opened = model.ViewState(project="VdA", project_open=True)
     assert (opened.project, opened.project_open) == ("VdA", True)
+
+
+MINE = "https://github.com/acme/app/pull/7"
+
+
+@pytest.mark.parametrize(
+    ("link", "listed_url", "overrides"),
+    [
+        pytest.param(MINE, MINE, {}, id="same-project"),
+        pytest.param(MINE, MINE, {"project": "Zeta"}, id="other-project"),
+        pytest.param("https://github.com/Acme/App/pull/7", MINE, {}, id="link-in-another-case"),
+        pytest.param(f"{MINE}/", MINE, {}, id="slash-on-the-link"),
+        pytest.param(MINE, f"{MINE}/", {}, id="slash-on-the-listed-url"),
+        pytest.param(MINE, MINE, {"status": "todo"}, id="already-needs-you"),
+    ],
+)
+def test_a_task_linking_a_listed_pr_of_mine_is_under_me_and_counted_once(
+    link: str, listed_url: str, overrides: dict
+) -> None:
+    task = make_task(1, **{"status": "pending", "links": (model.Link(link, None),), **overrides})
+    listings = listings_of(repo("acme/app", "Acme", mine=[own_pr(listed_url)]))
+    groups = model.grouped([task], NOON, listings)
+    assert ids_in(groups[task.project]["me"]) == [1]
+    assert groups[task.project]["review"] == []
+    assert model.count([task], NOON, listings) == 1
+
+
+def test_a_task_linking_a_different_pr_stays_put_and_the_listed_pr_is_counted_by_itself() -> None:
+    task = make_task(1, status="pending", links=(model.Link(f"{MINE}0", None),))
+    listings = listings_of(repo("acme/app", "Acme", mine=[own_pr(MINE)]))
+    assert ids_in(model.grouped([task], NOON, listings)["Acme"]["review"]) == [1]
+    assert model.count([task], NOON, listings) == 1

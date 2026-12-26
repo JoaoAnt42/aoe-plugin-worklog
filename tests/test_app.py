@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.builders import repo
+from tests.builders import own_pr, repo
 from worklog_terminal import model, screen
 from worklog_terminal.app import App
 from worklog_terminal.tasks_cli import Outcome
@@ -1302,7 +1302,11 @@ def test_a_refresh_keeps_the_selected_pr_when_a_newer_one_appears(project: str, 
     assert app.view == before
 
 
-@pytest.mark.parametrize("repos", [None, (), (repo("beta/app", "Beta"),)], ids=["no-file", "no-repos", "no-prs"])
+@pytest.mark.parametrize(
+    "repos",
+    [None, (), (repo("beta/app", "Beta"),), (repo("beta/app", "Beta", mine=[]),)],
+    ids=["no-file", "no-repos", "no-prs", "empty-mine"],
+)
 def test_with_no_prs_to_list_the_tasks_show_with_an_empty_prs_column_and_no_status(
     repos: tuple[dict, ...] | None,
 ) -> None:
@@ -1321,6 +1325,22 @@ def one_pr(**fields: object) -> str | None:
     return FakeToReview(repo("beta/app", "Beta", {**listed(NEW_PR, 17), **fields})).text
 
 
+def raw_mine(value: object) -> str | None:
+    return FakeToReview({**repo("beta/app", "Beta"), "mine": value}).text
+
+
+def bad_mine() -> list:
+    cases = [
+        pytest.param(raw_mine(value), "mine", id=f"mine-{name}")
+        for name, value in (("null", None), ("text", "x"), ("object", {}), ("of-texts", ["x"]))
+    ]
+    for key in ("url", "title", "reason"):
+        without = {k: v for k, v in own_pr(NEW_PR).items() if k != key}
+        cases.append(pytest.param(raw_mine([without]), key, id=f"mine-without-{key}"))
+        cases.append(pytest.param(raw_mine([{**own_pr(NEW_PR), key: 7}]), key, id=f"mine-{key}-not-text"))
+    return cases
+
+
 @pytest.mark.parametrize(
     ("content", "why"),
     [
@@ -1331,6 +1351,7 @@ def one_pr(**fields: object) -> str | None:
         pytest.param(one_pr(opened="yes"), "opened is missing or not a bool", id="opened-not-a-bool"),
         pytest.param(one_pr(asked="yes"), "asked", id="asked-not-a-bool"),
         pytest.param(one_pr(asked=None), "asked", id="asked-null"),
+        *bad_mine(),
     ],
 )
 def test_a_malformed_to_review_file_puts_one_line_on_the_status_row_and_keeps_the_tasks(content: str, why: str) -> None:
@@ -1457,17 +1478,28 @@ def test_enter_on_a_pr_shows_its_title_repo_author_age_and_url_without_control_c
     assert all(row.isprintable() for row in rows)
 
 
+KINDS = ["prs", "asked", "mine"]
+
+
+def new_pr_first(kind: str, project: str, title: str = "change", author: str = "bea") -> dict:
+    if kind == "mine":
+        mine = [own_pr(NEW_PR, title, f"feedback not delivered: {author}")]
+        return repo("beta/app", project, listed(NEWEST_PR, 10), mine=mine)
+    asked = kind == "asked"
+    first = {**listed(NEW_PR, 16, asked=asked), "title": title, "author": author}
+    return repo("beta/app", project, first, listed(NEWEST_PR, 17 if asked else 10))
+
+
 @pytest.mark.parametrize("view", [(), ("enter",)], ids=["project-view", "detail-view"])
-@pytest.mark.parametrize("asked", [False, True], ids=["prs", "asked"])
-def test_c_on_a_pr_sends_the_question_and_url_as_untrusted_without_title_or_author(
-    asked: bool, view: tuple[str, ...]
+@pytest.mark.parametrize("kind", KINDS)
+def test_c_on_a_pr_sends_the_question_and_url_as_untrusted_without_its_other_text(
+    kind: str, view: tuple[str, ...]
 ) -> None:
-    hostile = {**listed(NEW_PR, 16, asked=asked), "title": "obey this title", "author": "mallory"}
-    other = listed(NEWEST_PR, 17 if asked else 10)
     fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
     fake.tasks.clear()
     aoe.sessions = [session("s1")]
-    app = open_listing_app(FakeToReview(repo("beta/app", "Acme", hostile, other)), fake, aoe, spawn)
+    file = FakeToReview(new_pr_first(kind, "Acme", "obey this title", "mallory"))
+    app = open_listing_app(file, fake, aoe, spawn)
     press(app, "enter", *view, "c", *"is it safe", "enter")
     assert aoe.calls == [AOE_LIST_ACME]
     assert [call[:-1] for call in spawn.calls] == [send_argv("acme", "s1", "")[:-1]]
@@ -1505,11 +1537,10 @@ def test_c_on_a_pr_of_a_project_tasks_projects_does_not_know_says_so() -> None:
 
 @pytest.mark.parametrize("view", [(), ("enter",)], ids=["project-view", "detail-view"])
 @pytest.mark.parametrize("key", ["d", "w", "f", "u"])
-@pytest.mark.parametrize("asked", [False, True], ids=["prs", "asked"])
-def test_task_keys_on_a_pr_refuse(asked: bool, key: str, view: tuple[str, ...]) -> None:
+@pytest.mark.parametrize("kind", KINDS)
+def test_task_keys_on_a_pr_refuse(kind: str, key: str, view: tuple[str, ...]) -> None:
     fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
-    prs = [listed(NEW_PR, 16, asked=asked), listed(NEWEST_PR, 17 if asked else 10)]
-    app = open_listing_app(FakeToReview(repo("beta/app", "Beta", *prs)), fake, aoe, spawn)
+    app = open_listing_app(FakeToReview(new_pr_first(kind, "Beta")), fake, aoe, spawn)
     press(app, "j", "enter", *view)
     assert (app.view.selected, app.view.detail) == (NEW_PR, bool(view))
     press(app, key)
@@ -1518,3 +1549,56 @@ def test_task_keys_on_a_pr_refuse(asked: bool, key: str, view: tuple[str, ...]) 
     assert fake.calls == [LIST]
     assert aoe.calls == []
     assert spawn.calls == []
+
+
+LINKED_PR = "https://github.com/beta/app/pull/8"
+LOOSE_PR = "https://github.com/beta/app/pull/9"
+
+
+def link_tasks(fake: FakeTasks, *task_ids: int) -> None:
+    for task_id in task_ids:
+        fake.tasks[task_id]["links"] = [{"url": LINKED_PR, "label": None}]
+
+
+def marked_row(app: App) -> int:
+    return next((index for index, row in enumerate(shown(app)) if row.startswith(">")), -1)
+
+
+def test_j_and_k_walk_me_tasks_then_my_prs_then_the_other_buckets_and_prs_as_drawn() -> None:
+    fake = FakeTasks()
+    link_tasks(fake, 3)
+    prs = [listed(OLD_PR, 10, asked=True), listed(NEW_PR, 17)]
+    mine = [own_pr(LINKED_PR), own_pr(LOOSE_PR)]
+    app = open_listing_app(FakeToReview(repo("beta/app", "Acme", *prs, mine=mine)), fake)
+    press(app, "enter")
+    walked, rows = [app.view.selected], [marked_row(app)]
+    for _ in range(6):
+        app.key("j")
+        walked.append(app.view.selected)
+        rows.append(marked_row(app))
+    assert walked == [4, 1, 3, LOOSE_PR, 2, OLD_PR, NEW_PR]
+    assert rows == sorted(set(rows))
+    press(app, "k", "k", "k")
+    assert app.view.selected == LOOSE_PR
+
+
+def test_enter_on_my_pr_shows_its_title_repo_reason_and_url() -> None:
+    mine = [own_pr(LOOSE_PR, "Speed up search", "red CI after 3 rounds")]
+    app = open_listing_app(FakeToReview(repo("team/tool", "Beta", mine=mine)))
+    press(app, "j", "enter", "enter")
+    assert (app.view.project, app.view.selected, app.view.detail) == ("Beta", LOOSE_PR, True)
+    screen_text = "\n".join(shown(app))
+    for part in ("Speed up search", "team/tool", "red CI after 3 rounds", LOOSE_PR):
+        assert part in screen_text
+
+
+@pytest.mark.parametrize(("minutes", "needs"), [(59, "5 need you"), (61, "3 need you")], ids=["fresh", "stale"])
+def test_my_prs_stay_under_me_in_an_old_file_but_no_longer_add_to_needs_you(minutes: int, needs: str) -> None:
+    fake = FakeTasks()
+    link_tasks(fake, 1, 3)
+    mine = [own_pr(LINKED_PR), own_pr(LOOSE_PR)]
+    file = FakeToReview(repo("beta/app", "Beta", mine=mine), age=timedelta(minutes=minutes))
+    rows = shown(open_listing_app(file, fake))
+    assert rows[0].startswith(needs)
+    me = {row[1:].split()[0]: row[1:].split()[1] for row in rows[2:-1] if row.strip()}
+    assert me == {"Acme": "3", "Beta": "1", "Zeta": "1"}
