@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](https://github.com/JoaoAnt42/aoe-plugin-worklog/compare/v0.7.0...v0.7.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* show my pull requests with undelivered feedback as needing me ([#22](https://github.com/JoaoAnt42/aoe-plugin-worklog/issues/22)) ([44b7769](https://github.com/JoaoAnt42/aoe-plugin-worklog/commit/44b77693d6005b6bf44154134394513f175ab2b3))
+
 ## [0.7.0](https://github.com/JoaoAnt42/aoe-plugin-worklog/compare/v0.6.0...v0.7.0) (2026-12-24)
 
 
