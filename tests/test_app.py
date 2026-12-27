@@ -1602,8 +1602,7 @@ def test_my_prs_stay_under_me_in_an_old_file_but_no_longer_add_to_needs_you(minu
     file = FakeToReview(repo("beta/app", "Beta", mine=mine), age=timedelta(minutes=minutes))
     rows = shown(open_listing_app(file, fake))
     assert rows[0].startswith(needs)
-    me = {row[1:].split()[0]: row[1:].split()[1] for row in rows[2:-1] if row.strip()}
-    assert me == {"Acme": "3", "Beta": "1", "Zeta": "1"}
+    assert column_values(rows, "me") == {"Acme": ("3",), "Beta": ("1",), "Zeta": ("1",)}
 
 
 def entry(project: str, subproject: str = "") -> dict:
