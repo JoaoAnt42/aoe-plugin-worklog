@@ -67,7 +67,7 @@ def _loop(app: App, wake: int) -> None:
     refresh_at = time.monotonic() + REFRESH_SECONDS
     while True:
         size = os.get_terminal_size()
-        rows = screen.frame(app.view, app.tasks, size.columns, size.lines, _now(), app.listings)
+        rows = screen.frame(app.view, app.tasks, size.columns, size.lines, _now(), app.listings, app.projects)
         if last != ((size.columns, size.lines), rows):
             last = (size.columns, size.lines), rows
             _write("\x1b[H" + "\r\n".join(rows))
