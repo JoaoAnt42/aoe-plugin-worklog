@@ -78,9 +78,10 @@ PR Sweep also writes your own pull requests to `to-review.json`, under `mine`, w
 
 The overview has two columns after the project name. Both come from PR Sweep's settings, through `to-review.json`. You need a PR Sweep newer than 0.12.2 for this, and `worklog_project` set on the repo.
 
-- `auto` says if PR Sweep reviews the project's pull requests by itself. `on` means it does. `ask` means only when your review is requested. `off` means it doesn't. `part` means the project's repos differ.
-- `active` is `yes` if any of the project's repos isn't paused, else `no`. You pause a profile with PR Sweep's `paused_profiles` setting.
-- Both read `–` when there's nothing to go on: the project has no repo in PR Sweep, there's no file, or PR Sweep is older.
+- `auto` shows the repo's review setting in PR Sweep. `on` means it reviews pull requests by itself. `ask` means only when your review is requested. `off` means it doesn't. `part` means the project's repos differ. The value stays the same while the repo is paused, though no review runs.
+- `active` is `yes` if any of the project's repos isn't paused, else `no`. You pause a profile with PR Sweep's `paused_profiles` setting. While a repo is paused, your own pull requests on it aren't listed. Other people's still are.
+- A repo that PR Sweep couldn't load doesn't count in either column.
+- Both read `–` when there's nothing to go on: the project has no repo that PR Sweep could load, there's no file, or PR Sweep is older.
 
 ## Keys
 
