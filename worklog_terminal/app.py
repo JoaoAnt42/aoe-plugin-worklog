@@ -6,19 +6,20 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from worklog_terminal import model
-from worklog_terminal.model import Listing, ParseError, Project, Session, Task, ViewState
+from worklog_terminal.model import Listing, OpenList, ParseError, Project, Session, Task, ViewState
 from worklog_terminal.text import clean
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from datetime import datetime
 
-    from worklog_terminal.model import OwnPr, PullRequest, Row
+    from worklog_terminal.model import OpenPr, OwnPr, PullRequest, Row
     from worklog_terminal.tasks_cli import Child, Outcome
 
 LIST = ["list", "--json"]
 GATES = {"d": ("todo",), "w": ("todo", "followup")}
 MOVES = {"j": 1, "down": 1, "k": -1, "up": -1}
+NOT_IN_LINKS = ("d", "w", "f", "u", "c")
 DEFAULT_QUESTION = "Where does this stand?"
 STALE_AFTER = timedelta(hours=1)
 
@@ -96,6 +97,7 @@ class App:
         self._spawn = spawn
         self._read_to_review = read_to_review
         self._listings: list[Listing] = []
+        self._open_prs: OpenList | None = None
         self._status = ""
         self._file_note = ""
         self._project_names: list[str] = []
@@ -116,6 +118,7 @@ class App:
             "u": self._ask_unblock,
             "a": self._ask_project,
             "c": self._ask_about,
+            "o": self._toggle_links,
         }
 
     @property
@@ -127,6 +130,10 @@ class App:
         return self._listings
 
     @property
+    def open_prs(self) -> OpenList | None:
+        return self._open_prs
+
+    @property
     def projects(self) -> list[str]:
         return self._project_names
 
@@ -135,6 +142,8 @@ class App:
             self._handler(k)
         elif k in MOVES:
             self._move(MOVES[k])
+        elif self.view.links and k in NOT_IN_LINKS:
+            self._set(status="press Esc to go back first")
         elif k in self._commands:
             self._commands[k]()
 
@@ -215,30 +224,37 @@ class App:
         self._read_error = message
         self._set(status=message)
         if self.view.project is None:
-            self._settle(0, 0)
+            self._settle(0, 0, 0)
 
     def _accept(self, tasks: list[Task]) -> None:
         place = self._place()
         self._tasks = tasks
-        self._listings, self._file_note = self._load_listings()
+        self._listings, self._open_prs, self._file_note = self._load_listings()
         self._set(status="" if self._status == self._read_error else self._status)
         self._read_error = ""
         self._settle(*place)
 
-    def _load_listings(self) -> tuple[list[Listing], str]:
+    def _load_listings(self) -> tuple[list[Listing], OpenList | None, str]:
         try:
             found = self._read_to_review()
         except (OSError, ValueError) as error:
-            return [], f"to-review.json unreadable: {error}"
+            return [], None, f"to-review.json unreadable: {error}"
         if found is None:
-            return [], ""
+            return [], None, ""
         raw, written_at = found
         parsed = model.parse_to_review(raw)
         if isinstance(parsed, ParseError):
-            return [], f"to-review.json unreadable: {parsed}"
+            return [], None, f"to-review.json unreadable: {parsed}"
+        open_prs = model.parse_open(raw)
+        if isinstance(open_prs, ParseError):
+            return [], None, f"to-review.json unreadable: {open_prs}"
+        notes = []
         if self._now() - written_at > STALE_AFTER:
-            return [replace(listing, stale=True) for listing in parsed], "to-review.json is over 1 hour old"
-        return parsed, ""
+            parsed = [replace(listing, stale=True) for listing in parsed]
+            notes.append("to-review.json is over 1 hour old")
+        if open_prs and open_prs.errors:
+            notes.append("open pull requests incomplete, press o")
+        return parsed, open_prs, " · ".join(notes)
 
     @staticmethod
     def _index(items: Sequence[object], item: object) -> int:
@@ -247,17 +263,33 @@ class App:
     def _sections(self) -> dict[str, dict[str, list[Row]]]:
         return model.sections(self._tasks, self._now(), self._listings)
 
+    def _open_by_project(self) -> dict[str, list[OpenPr]]:
+        return model.open_by_project(self._open_prs, self._listings, self._tasks)
+
     def _rows(self) -> list[str]:
-        return list(model.grouped(self._tasks, self._now(), self._listings, self._project_names))
+        return list(
+            model.grouped(self._tasks, self._now(), self._listings, self._project_names, self._open_by_project())
+        )
+
+    def _link_urls(self, project: str | None) -> list[str]:
+        return [pr.url for prs in model.links_for(self._open_by_project(), project).values() for pr in prs]
 
     def _ids(self) -> list[int | str]:
         found = self._sections().get(self.view.project or "", {})
         return [model.row_id(row) for rows in found.values() for row in rows]
 
-    def _place(self) -> tuple[int, int]:
-        return self._index(self._rows(), self.view.project), self._index(self._ids(), self.view.selected)
+    def _place(self) -> tuple[int, int, int]:
+        return (
+            self._index(self._rows(), self.view.project),
+            self._index(self._ids(), self.view.selected),
+            self._index(self._link_urls(self.view.links_project), self.view.links_url),
+        )
 
-    def _settle(self, project_at: int, task_at: int) -> None:
+    def _settle(self, project_at: int, task_at: int, link_at: int) -> None:
+        if self.view.links:
+            urls = self._link_urls(self.view.links_project)
+            if self.view.links_url not in urls:
+                self._set(links_url=urls[min(link_at, len(urls) - 1)] if urls else None)
         projects = self._rows()
         if self.view.project not in projects:
             found = projects[min(project_at, len(projects) - 1)] if projects else None
@@ -288,32 +320,54 @@ class App:
         last = max(len(_entries(task)) - 1, 0) if task else 0
         return min(max(index, 0), last)
 
+    def _neighbour(self, items: Sequence[object], item: object, delta: int) -> object:
+        return items[min(max(self._index(items, item) + delta, 0), len(items) - 1)]
+
     def _move(self, delta: int) -> None:
-        if self.view.detail:
+        if self.view.links:
+            urls = self._link_urls(self.view.links_project)
+            if urls:
+                self._set(links_url=self._neighbour(urls, self.view.links_url, delta))
+        elif self.view.detail:
             self._set(detail_index=self._clamped_index(self._selected_task(), self.view.detail_index + delta))
         elif self.view.project_open:
             ids = self._ids()
-            at = self._index(ids, self.view.selected)
             if ids:
-                self._set(selected=ids[min(max(at + delta, 0), len(ids) - 1)])
+                self._set(selected=self._neighbour(ids, self.view.selected, delta))
         else:
             projects = self._rows()
             if projects:
-                at = self._index(projects, self.view.project)
-                self._set(project=projects[min(max(at + delta, 0), len(projects) - 1)])
+                self._set(project=self._neighbour(projects, self.view.project, delta))
 
     def _open(self) -> None:
+        if self.view.links:
+            return
         if self.view.project_open:
             if self._selected_task() is not None or self._selected_pr() is not None:
                 self._set(detail=True, detail_index=0)
         elif self.view.project is not None:
-            self._set(project_open=True, selected=next(iter(self._ids()), None), detail=False)
+            ids = self._ids()
+            if not ids and self.view.project == model.OTHERS and model.OTHERS in self._open_by_project():
+                self._show_links(model.OTHERS)
+            else:
+                self._set(project_open=True, selected=next(iter(ids), None), detail=False)
 
     def _close(self) -> None:
-        if self.view.detail:
+        if self.view.links:
+            self._set(links=False)
+        elif self.view.detail:
             self._set(detail=False)
         elif self.view.project_open:
             self._set(project_open=False)
+
+    def _show_links(self, project: str | None) -> None:
+        self._set(links=True, links_project=project, links_url=next(iter(self._link_urls(project)), None))
+
+    def _toggle_links(self) -> None:
+        if self.view.links:
+            self._close()
+        else:
+            self._show_links(self.view.project if self.view.project_open else None)
 
     def _close_prompt(self) -> None:
         self._handler = None

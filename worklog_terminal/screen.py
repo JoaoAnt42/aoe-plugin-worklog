@@ -9,14 +9,15 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
     from datetime import datetime
 
-    from worklog_terminal.model import Listing, OwnPr, PullRequest, Task, ViewState
+    from worklog_terminal.model import Listing, OpenList, OwnPr, PullRequest, Task, ViewState
 
 SELECTED = ">"
 UNSELECTED = " "
 DETAIL_INDENT = "      "
+URL_INDENT = "  "
 LINK_PREFIX = "link: "
-COLUMNS = (*model.BUCKETS, "asked", "prs")
-SHORT_COLUMNS = ("me", "blk", "rev", "run", "ltr", "ask", "prs")
+COLUMNS = (*model.BUCKETS, "asked", "prs", "open")
+SHORT_COLUMNS = ("me", "blk", "rev", "run", "ltr", "ask", "prs", "opn")
 SETTINGS = ("auto", "active")
 SHORT_SETTINGS = ("auto", "act")
 MIN_PROJECT_ROOM = 10
@@ -40,6 +41,10 @@ def _project_lines(arrow: str, name: str, settings: str, counts: str, *, stacked
     return [f"{arrow} {name}{settings}{counts}"]
 
 
+def _count(number: int) -> str:
+    return str(number) if number else "·"
+
+
 def _overview(  # noqa: PLR0913, PLR0917
     view: ViewState,
     tasks: list[Task],
@@ -47,8 +52,10 @@ def _overview(  # noqa: PLR0913, PLR0917
     now: datetime,
     listings: Sequence[Listing],
     projects: Sequence[str],
+    open_prs: OpenList | None,
 ) -> Body:
-    groups = model.sections(tasks, now, listings, projects)
+    by_project = model.open_by_project(open_prs, listings, tasks)
+    groups = model.sections(tasks, now, listings, projects, by_project)
     if not groups:
         return [], ["no tasks"], None
     settings, names = SETTINGS, COLUMNS
@@ -62,7 +69,8 @@ def _overview(  # noqa: PLR0913, PLR0917
     for project, found in groups.items():
         arrow = SELECTED if project == view.project else UNSELECTED
         values = _counts(settings, model.auto_and_active(listings, project))
-        counts = _counts(names, [str(len(rows)) if rows else "·" for rows in found.values()])
+        opened = model.NO_VALUE if open_prs is None else _count(len(by_project.get(project, ())))
+        counts = _counts(names, [*(_count(len(rows)) for rows in found.values()), opened])
         lines.extend(_project_lines(arrow, pad(clean(project), room), values, counts, stacked=stacked))
     focus = next((index for index, project in enumerate(groups) if project == view.project), None)
     height = len(header)
@@ -84,8 +92,8 @@ def _task_lines(task: Task, cols: int, now: datetime, listings: Sequence[Listing
     return _indented(entries, cols)
 
 
-def _indented(entries: Iterable[str], cols: int) -> list[str]:
-    return [DETAIL_INDENT + row for entry in entries for row in wrap(entry, cols - len(DETAIL_INDENT))]
+def _indented(entries: Iterable[str], cols: int, indent: str = DETAIL_INDENT) -> list[str]:
+    return [indent + row for entry in entries for row in wrap(entry, cols - len(indent))]
 
 
 def _byline(repo: str, pr: PullRequest) -> str:
@@ -121,6 +129,30 @@ def _project_view(view: ViewState, tasks: list[Task], cols: int, now: datetime, 
         if r.project == project and r.error is not None
     )
     return [clean(view.project)], lines or ["no tasks"], span
+
+
+def _links(
+    view: ViewState, tasks: list[Task], cols: int, listings: Sequence[Listing], open_prs: OpenList | None
+) -> Body:
+    by_project = model.open_by_project(open_prs, listings, tasks)
+    lines: list[str] = []
+    span: tuple[int, int] | None = None
+    for project, prs in model.links_for(by_project, view.links_project).items():
+        lines.append(f"  {clean(project)} ({len(prs)})")
+        for pr in prs:
+            start = len(lines)
+            selected = pr.url == view.links_url
+            lines.append(f"{SELECTED if selected else UNSELECTED}   {clean(pr.title)}")
+            lines.extend(_indented([clean(pr.repo) + (" · draft" if pr.draft else "")], cols))
+            lines.extend(_indented([clean(pr.url)], cols, URL_INDENT))
+            if selected:
+                span = (start, len(lines) - start)
+    lines = lines or ["no open pull requests"]
+    lines.extend(
+        URL_INDENT + fit(f"could not read {clean(error)}", cols - len(URL_INDENT))
+        for error in (open_prs.errors if open_prs else ())
+    )
+    return [], lines, span
 
 
 def _entry(index: int, chosen: int, text: str) -> str:
@@ -194,20 +226,23 @@ def frame(  # noqa: PLR0913, PLR0917
     now: datetime,
     listings: Sequence[Listing] = (),
     projects: Sequence[str] = (),
+    open_prs: OpenList | None = None,
 ) -> list[str]:
     needs = _needs_you_line(model.count(tasks, now, listings))
     opened = view.project_open and view.detail
     task = next((t for t in tasks if t.id == view.selected), None) if opened else None
     found = model.find_pr(listings, view.project, view.selected) if opened else None
     step = 1
-    if task:
+    if view.links:
+        fixed, lines, span = _links(view, tasks, cols, listings, open_prs)
+    elif task:
         fixed, lines, span = _detail(view, task, cols, now, listings)
     elif found:
         fixed, lines, span = _pr_detail(*found, cols, now)
     elif view.project_open:
         fixed, lines, span = _project_view(view, tasks, cols, now, listings)
     else:
-        fixed, lines, span = _overview(view, tasks, cols, now, listings, projects)
+        fixed, lines, span = _overview(view, tasks, cols, now, listings, projects, open_prs)
         step = span[1] if span else 1
     height = max(rows - 2, 0)
     room = max(height - len(fixed), 0)

@@ -16,8 +16,7 @@ def open_pr(url: str, title: str = "My change", in_repo: str = "org/app", *, dra
 
 
 def draw(app: App, now: datetime, cols: int = 200, rows: int = 40) -> list[str]:
-    extra = {"open_prs": app.open_prs} if hasattr(app, "open_prs") else {}
-    return screen.frame(app.view, app.tasks, cols, rows, now, app.listings, app.projects, **extra)
+    return screen.frame(app.view, app.tasks, cols, rows, now, app.listings, app.projects, app.open_prs)
 
 
 def repo(

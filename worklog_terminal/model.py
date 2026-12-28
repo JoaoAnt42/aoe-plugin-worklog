@@ -9,11 +9,12 @@ from typing import TYPE_CHECKING, Literal
 from worklog_terminal.text import clean
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Collection, Iterable, Sequence
 
 BUCKETS = ("me", "blocked", "review", "running", "later")
 AUTO_REVIEW = {"on": "on", "requested": "ask", "off": "off"}
 NO_VALUE = "\u2013"
+OTHERS = "Others"
 
 
 class ParseError:
@@ -109,6 +110,20 @@ class Listing:
     mine: tuple[OwnPr, ...] = ()
     auto_review: str | None = None
     paused: bool | None = None
+
+
+@dataclass(frozen=True)
+class OpenPr:
+    url: str
+    title: str
+    repo: str
+    draft: bool
+
+
+@dataclass(frozen=True)
+class OpenList:
+    prs: tuple[OpenPr, ...]
+    errors: tuple[str, ...]
 
 
 Row = Task | tuple[str, PullRequest | OwnPr]
@@ -278,6 +293,32 @@ def parse_to_review(raw: str) -> list[Listing] | ParseError:
         return ParseError(str(error))
 
 
+def _open_pr(item: dict[str, object]) -> OpenPr:
+    draft = item.get("draft")
+    if not isinstance(draft, bool):
+        raise _InvalidError("draft is missing or not a bool")
+    return OpenPr(_text(item, "url"), _text(item, "title"), _text(item, "repo"), draft)
+
+
+def _open_list(value: object) -> OpenList:
+    if not isinstance(value, dict):
+        raise _InvalidError("open is not an object")
+    errors = value.get("errors")
+    if not isinstance(errors, list) or not all(isinstance(error, str) for error in errors):
+        raise _InvalidError("errors is missing or not a list of texts")
+    return OpenList(tuple(_open_pr(pr) for pr in _objects(value, "prs")), tuple(errors))
+
+
+def parse_open(raw: str) -> OpenList | ParseError | None:
+    try:
+        data = _as_object(json.loads(raw))
+        return _open_list(data["open"]) if "open" in data else None
+    except json.JSONDecodeError as error:
+        return ParseError(f"not json: {error}")
+    except _InvalidError as error:
+        return ParseError(str(error))
+
+
 def auto_and_active(listings: Sequence[Listing], project: str) -> tuple[str, str]:
     own = [listing for listing in listings if listing.project == project]
     reviews = {AUTO_REVIEW[listing.auto_review] for listing in own if listing.auto_review is not None}
@@ -319,6 +360,31 @@ def _own_in(listings: Sequence[Listing], project: str) -> dict[str, tuple[str, O
 
 def _unlinked(own: dict[str, tuple[str, OwnPr]], linked: set[str]) -> list[tuple[str, OwnPr]]:
     return [pair for key, pair in own.items() if key not in linked]
+
+
+def _in_order(names: Iterable[str], open_projects: Collection[str]) -> list[str]:
+    return sorted(names, key=lambda p: (p == OTHERS and p in open_projects, p.casefold(), p))
+
+
+def open_by_project(
+    open_list: OpenList | None, listings: Sequence[Listing], tasks: Sequence[Task]
+) -> dict[str, list[OpenPr]]:
+    if open_list is None:
+        return {}
+    repos = {listing.repo.casefold(): listing.project for listing in listings}
+    linked: dict[str, str] = {}
+    for task in sorted(tasks, key=lambda t: t.id):
+        for link in task.links:
+            linked.setdefault(_url_key(link.url), task.project)
+    found: dict[str, list[OpenPr]] = {}
+    for pr in {pr.url: pr for pr in open_list.prs}.values():
+        project = repos.get(pr.repo.casefold()) or linked.get(_url_key(pr.url), OTHERS)
+        found.setdefault(project, []).append(pr)
+    return {project: found[project] for project in _in_order(found, found)}
+
+
+def links_for(by_project: dict[str, list[OpenPr]], project: str | None) -> dict[str, list[OpenPr]]:
+    return {name: prs for name, prs in by_project.items() if project in (None, name)}
 
 
 def linked_prs(task: Task, listings: Sequence[Listing]) -> list[OwnPr]:
@@ -423,6 +489,9 @@ class ViewState:
     status: str = ""
     project: str | None = None
     project_open: bool = False
+    links: bool = False
+    links_project: str | None = None
+    links_url: str | None = None
 
 
 def project_label(task: Task) -> str:
@@ -466,7 +535,11 @@ def _order(name: str, tasks: list[Task]) -> list[Task]:
 
 
 def grouped(
-    tasks: list[Task], now: datetime, listings: Sequence[Listing] = (), projects: Sequence[str] = ()
+    tasks: list[Task],
+    now: datetime,
+    listings: Sequence[Listing] = (),
+    projects: Sequence[str] = (),
+    open_projects: Collection[str] = (),
 ) -> dict[str, dict[str, list[Task]]]:
     linked = _linked(tasks)
     listed = {
@@ -476,7 +549,7 @@ def grouped(
     }
     groups: dict[str, dict[str, list[Task]]] = {
         project: {name: [] for name in BUCKETS}
-        for project in sorted(listed.union(projects, (t.project for t in tasks)), key=lambda p: (p.casefold(), p))
+        for project in _in_order(listed.union(projects, open_projects, (t.project for t in tasks)), open_projects)
     }
     for task in tasks:
         groups[task.project][bucket(task, now, listings)].append(task)
@@ -486,11 +559,15 @@ def grouped(
 
 
 def sections(
-    tasks: list[Task], now: datetime, listings: Sequence[Listing] = (), projects: Sequence[str] = ()
+    tasks: list[Task],
+    now: datetime,
+    listings: Sequence[Listing] = (),
+    projects: Sequence[str] = (),
+    open_projects: Collection[str] = (),
 ) -> dict[str, dict[str, list[Row]]]:
     linked = _linked(tasks)
     found: dict[str, dict[str, list[Row]]] = {}
-    for project, buckets in grouped(tasks, now, listings, projects).items():
+    for project, buckets in grouped(tasks, now, listings, projects, open_projects).items():
         waiting = waiting_prs(listings, project)
         rows: dict[str, list[Row]] = {name: [*bucketed] for name, bucketed in buckets.items()}
         rows["me"] += _unlinked(_own_in(listings, project), linked)
