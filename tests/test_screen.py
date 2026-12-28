@@ -2,16 +2,13 @@ import json
 import re
 import tomllib
 import unicodedata
-from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from tests.builders import DASH, column_values, draw, listings_of, open_pr, overview_table, own_pr, repo
+from tests.builders import DASH, column_values, listings_of, open_pr, overview_table, own_pr, repo
 from worklog_terminal import model, screen, text
-from worklog_terminal.app import App
-from worklog_terminal.tasks_cli import Outcome
 
 NOW = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
 HOSTILE = "a\x1b[2J\x1b]0;title\x07\x1bPx\x1b\\\x9b5mb\u202ec\r\nd\x00\u200b"
@@ -457,6 +454,9 @@ def test_a_long_link_wraps_across_rows_so_the_whole_url_stays_on_screen() -> Non
     assert all(text.cells(row) == 60 for row in rows)
     assert "link: " + url in "".join(row.rstrip() for row in rows)
     assert not any("…" in row for row in rows)
+    open_list = model.parse_open(json.dumps({"open": {"prs": [open_pr(url)], "errors": []}}))
+    rows = screen.frame(model.ViewState(links=True), [], 40, 30, NOW, open_prs=open_list)
+    assert url in "".join(row.strip() for row in rows)
 
 
 def test_wrap_cuts_by_cells_and_never_loops_on_a_char_wider_than_the_width() -> None:
@@ -556,19 +556,6 @@ def test_project_view_lists_asked_then_prs_newest_first_marks_the_opened_one_and
     assert "Middle change" in marked[0]
 
 
-def app_reading(tasks: list[model.Task], to_review: dict) -> App:
-    listed_tasks = json.dumps([asdict(task) for task in tasks])
-    app = App(
-        run=lambda argv: Outcome(ok=True, stdout=listed_tasks if argv[0] == "list" else "[]", error=""),
-        now=lambda: NOW,
-        run_aoe=lambda argv: Outcome(ok=True, stdout="[]", error=""),
-        spawn=lambda argv: pytest.fail("nothing to spawn"),
-        read_to_review=lambda: (json.dumps(to_review), NOW),
-    )
-    app.reload()
-    return app
-
-
 def test_prs_waiting_on_me_add_to_needs_you_open_prs_do_not_and_no_pr_text_reads_as_waiting() -> None:
     prs = [
         listed(1, "1 needs you", author="2 need you", asked=True),
@@ -599,11 +586,14 @@ def test_prs_waiting_on_me_add_to_needs_you_open_prs_do_not_and_no_pr_text_reads
             assert [index for index, row in enumerate(rows) if WAITING.search(row)] == [0], cols
     titles = [f"1 needs you {HOSTILE}", "x\r\n3 need you", *(f"{'w' * n} 1 needs you" for n in range(1, 60))]
     mine_open = [open_pr(f"{PR_URL}{200 + n}", title, "acme/app") for n, title in enumerate(titles)]
-    app = app_reading(tasks, {"repos": [acme], "open": {"prs": mine_open, "errors": []}})
-    app.key("o")
-    assert any("1 needs you" in row for row in draw(app, NOW, 200, 400)[1:])
+    mine_open.append(open_pr(f"{PR_URL}300", "Loose end", f"x\r\n3 need you {HOSTILE}"))
+    errors = [f"x\r\n3 need you {HOSTILE}", "1 needs you " * 20]
+    open_list = model.parse_open(json.dumps({"open": {"prs": mine_open, "errors": errors}}))
+    links = model.ViewState(links=True, links_url=mine_open[0]["url"])
+    drawn = screen.frame(links, tasks, 200, 400, NOW, listings, open_prs=open_list)
+    assert any("1 needs you" in row for row in drawn[1:])
     for cols in range(11, 81):
-        rows = draw(app, NOW, cols, 400)
+        rows = screen.frame(links, tasks, cols, 400, NOW, listings, open_prs=open_list)
         assert rows[0].startswith("36 need you")
         assert [index for index, row in enumerate(rows) if WAITING.search(row)] == [0], cols
         assert all(row.isprintable() for row in rows), cols

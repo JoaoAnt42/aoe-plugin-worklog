@@ -134,10 +134,14 @@ def _project_view(view: ViewState, tasks: list[Task], cols: int, now: datetime, 
 def _links(
     view: ViewState, tasks: list[Task], cols: int, listings: Sequence[Listing], open_prs: OpenList | None
 ) -> Body:
-    by_project = model.open_by_project(open_prs, listings, tasks)
-    lines: list[str] = []
+    listed = model.links_for(model.open_by_project(open_prs, listings, tasks), view.links_project)
+    errors = [
+        URL_INDENT + fit(f"could not read {clean(error)}", cols - len(URL_INDENT))
+        for error in (open_prs.errors if open_prs else ())
+    ]
+    lines = [*errors]
     span: tuple[int, int] | None = None
-    for project, prs in model.links_for(by_project, view.links_project).items():
+    for project, prs in listed.items():
         lines.append(f"  {clean(project)} ({len(prs)})")
         for pr in prs:
             start = len(lines)
@@ -146,12 +150,10 @@ def _links(
             lines.extend(_indented([clean(pr.repo) + (" · draft" if pr.draft else "")], cols))
             lines.extend(_indented([clean(pr.url)], cols, URL_INDENT))
             if selected:
-                span = (start, len(lines) - start)
-    lines = lines or ["no open pull requests"]
-    lines.extend(
-        URL_INDENT + fit(f"could not read {clean(error)}", cols - len(URL_INDENT))
-        for error in (open_prs.errors if open_prs else ())
-    )
+                top = 0 if start == len(errors) + 1 else start
+                span = (top, len(lines) - top)
+    if not listed:
+        lines.append("no list from PR Sweep" if open_prs is None else "no open pull requests")
     return [], lines, span
 
 

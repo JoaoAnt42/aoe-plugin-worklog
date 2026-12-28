@@ -4,17 +4,18 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, TypeVar
 
 from worklog_terminal.text import clean
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Sequence
+    from collections.abc import Callable, Collection, Iterable, Sequence
 
 BUCKETS = ("me", "blocked", "review", "running", "later")
 AUTO_REVIEW = {"on": "on", "requested": "ask", "off": "off"}
 NO_VALUE = "\u2013"
 OTHERS = "Others"
+Parsed = TypeVar("Parsed")
 
 
 class ParseError:
@@ -284,13 +285,17 @@ def _listing(item: dict[str, object]) -> Listing:
     )
 
 
-def parse_to_review(raw: str) -> list[Listing] | ParseError:
+def _parse_file(raw: str, read: Callable[[dict[str, object]], Parsed]) -> Parsed | ParseError:
     try:
-        return [_listing(item) for item in _objects(_as_object(json.loads(raw)), "repos")]
+        return read(_as_object(json.loads(raw)))
     except json.JSONDecodeError as error:
         return ParseError(f"not json: {error}")
     except _InvalidError as error:
         return ParseError(str(error))
+
+
+def parse_to_review(raw: str) -> list[Listing] | ParseError:
+    return _parse_file(raw, lambda data: [_listing(item) for item in _objects(data, "repos")])
 
 
 def _open_pr(item: dict[str, object]) -> OpenPr:
@@ -310,13 +315,7 @@ def _open_list(value: object) -> OpenList:
 
 
 def parse_open(raw: str) -> OpenList | ParseError | None:
-    try:
-        data = _as_object(json.loads(raw))
-        return _open_list(data["open"]) if "open" in data else None
-    except json.JSONDecodeError as error:
-        return ParseError(f"not json: {error}")
-    except _InvalidError as error:
-        return ParseError(str(error))
+    return _parse_file(raw, lambda data: _open_list(data["open"]) if "open" in data else None)
 
 
 def auto_and_active(listings: Sequence[Listing], project: str) -> tuple[str, str]:
@@ -377,7 +376,7 @@ def open_by_project(
         for link in task.links:
             linked.setdefault(_url_key(link.url), task.project)
     found: dict[str, list[OpenPr]] = {}
-    for pr in {pr.url: pr for pr in open_list.prs}.values():
+    for pr in open_list.prs:
         project = repos.get(pr.repo.casefold()) or linked.get(_url_key(pr.url), OTHERS)
         found.setdefault(project, []).append(pr)
     return {project: found[project] for project in _in_order(found, found)}

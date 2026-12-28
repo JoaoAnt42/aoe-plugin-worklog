@@ -22,6 +22,7 @@ MOVES = {"j": 1, "down": 1, "k": -1, "up": -1}
 NOT_IN_LINKS = ("d", "w", "f", "u", "c")
 DEFAULT_QUESTION = "Where does this stand?"
 STALE_AFTER = timedelta(hours=1)
+GO_BACK_FIRST = "press Esc to go back first"
 
 
 def _refusal(key: str, status: str) -> str | None:
@@ -143,7 +144,7 @@ class App:
         elif k in MOVES:
             self._move(MOVES[k])
         elif self.view.links and k in NOT_IN_LINKS:
-            self._set(status="press Esc to go back first")
+            self._set(status=GO_BACK_FIRST)
         elif k in self._commands:
             self._commands[k]()
 
@@ -248,12 +249,10 @@ class App:
         open_prs = model.parse_open(raw)
         if isinstance(open_prs, ParseError):
             return [], None, f"to-review.json unreadable: {open_prs}"
-        notes = []
+        notes = ["open PRs incomplete, press o"] if open_prs and open_prs.errors else []
         if self._now() - written_at > STALE_AFTER:
             parsed = [replace(listing, stale=True) for listing in parsed]
             notes.append("to-review.json is over 1 hour old")
-        if open_prs and open_prs.errors:
-            notes.append("open pull requests incomplete, press o")
         return parsed, open_prs, " · ".join(notes)
 
     @staticmethod
@@ -286,7 +285,7 @@ class App:
         )
 
     def _settle(self, project_at: int, task_at: int, link_at: int) -> None:
-        if self.view.links:
+        if self.view.links and self._open_prs is not None:
             urls = self._link_urls(self.view.links_project)
             if self.view.links_url not in urls:
                 self._set(links_url=urls[min(link_at, len(urls) - 1)] if urls else None)
@@ -354,7 +353,7 @@ class App:
 
     def _close(self) -> None:
         if self.view.links:
-            self._set(links=False)
+            self._set(links=False, status="" if self._status == GO_BACK_FIRST else self._status)
         elif self.view.detail:
             self._set(detail=False)
         elif self.view.project_open:

@@ -84,7 +84,8 @@ PR Sweep also writes every pull request you have open to `to-review.json`, under
 - Otherwise it counts under `Others`. That's the last row, and it shows only when it has pull requests. If `tasks projects` has a project called `Others`, both share one row.
 - `o` lists them by project, each with its title, repo and URL. `draft` marks a draft.
 - They don't count in `needs you`.
-- If PR Sweep couldn't read an account or repo, the status line says `open pull requests incomplete, press o`. The list ends with one line per error, cut to the width.
+- With no file or an older PR Sweep, the list says `no list from PR Sweep`.
+- If PR Sweep couldn't read an account or repo, the status line says `open PRs incomplete, press o`. The list starts with one line per error, cut to the width.
 
 ## Auto review and active
 

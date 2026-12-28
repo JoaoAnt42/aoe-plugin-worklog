@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.builders import open_pr
+
 ROOT = Path(__file__).resolve().parent.parent
 PLUGIN_ID = "io.github.joaoant42.worklog"
 CONFIG_FOLDERS = (".config/agent-of-empires", ".agent-of-empires")
@@ -239,10 +241,15 @@ def test_keys_typed_while_a_tasks_call_runs_are_discarded(tmp_path: Path) -> Non
     assert not frame[-1].startswith("project: ")
 
 
-def test_a_project_with_no_tasks_has_a_row_in_the_running_program(tmp_path: Path) -> None:
+def test_a_project_with_no_tasks_and_my_open_prs_show_in_the_running_program(tmp_path: Path) -> None:
+    state = tmp_path / ".local" / "state" / "aoe-pr-sweep"
+    state.mkdir(parents=True)
+    open_prs = {"prs": [open_pr("https://github.com/org/loose/pull/1", in_repo="org/loose")], "errors": []}
+    (state / "to-review.json").write_text(json.dumps({"repos": [], "open": open_prs}))
     with running(tmp_path, CONFIG_FOLDERS[0], ONE_NEEDS_YOU, projects=("Acme", "Idle")) as program:
         frame = program.until_frame(24, 80)
-    assert [row[1:].split()[0] for row in frame[2:-1] if row.strip()] == ["Acme", "Idle"]
+    counts = [(words[0], words[-1]) for row in frame[2:-1] if (words := row[1:].split())]
+    assert counts == [("Acme", "·"), ("Idle", "·"), ("Others", "1")]
 
 
 def test_the_frame_is_redrawn_at_the_new_size_after_a_resize(tmp_path: Path) -> None:

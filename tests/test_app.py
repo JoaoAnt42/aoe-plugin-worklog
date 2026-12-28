@@ -1251,7 +1251,7 @@ def open_listing_app(
 
 
 def shown(app: App) -> list[str]:
-    return screen.frame(app.view, app.tasks, 200, 40, NOW, app.listings, app.projects)
+    return draw(app, NOW)
 
 
 @pytest.mark.parametrize(
@@ -1846,7 +1846,7 @@ def test_an_open_pr_counts_under_its_repos_project_else_the_linking_tasks_projec
     shouted = f"{twice_linked.upper()}/"
     for task_id, urls in ((3, [shouted]), (5, [repo_linked, twice_linked]), (6, [twice_linked, f"{task_linked}/"])):
         fake.tasks[task_id]["links"] = [{"url": url, "label": None} for url in urls]
-    repos = (repo("org/app", "Acme"), repo("org/broken", "Broken", error="rejected"))
+    repos = (repo("org/app", "Acme"), repo("Org/Broken", "Broken", error="rejected"))
     matched = [
         open_pr(APP_PR, in_repo="Org/App"),
         open_pr(repo_linked),
@@ -1864,7 +1864,7 @@ def test_an_open_pr_counts_under_its_repos_project_else_the_linking_tasks_projec
     assert open_counts(app) == assigned
     fake.projects.append(entry("Others"))
     app.key("r")
-    assert [pair for pair in open_counts(app) if pair[0] == "Others"] == [("Others", "·")]
+    assert open_counts(app) == [*assigned[:2], ("Others", "·"), *assigned[2:]]
     file.text = open_file(loose, *matched, repos=repos).text
     app.refresh()
     assert [pair for pair in open_counts(app) if pair[0] == "Others"] == [("Others", "1")]
@@ -1886,16 +1886,16 @@ def test_at_40_columns_every_count_column_with_opn_is_on_screen() -> None:
 
 
 @pytest.mark.parametrize(
-    ("content", "cell"),
+    ("content", "cell", "listed_as"),
     [
-        (None, DASH),
-        (FakeToReview(repo("org/app", "Acme")).text, DASH),
-        (open_file(repos=(repo("org/app", "Acme"),)).text, "·"),
+        (None, DASH, "no list from PR Sweep"),
+        (FakeToReview(repo("org/app", "Acme")).text, DASH, "no list from PR Sweep"),
+        (open_file(repos=(repo("org/app", "Acme"),)).text, "·", "no open pull requests"),
     ],
     ids=["no-file", "older-pr-sweep", "empty-list"],
 )
-def test_the_open_column_reads_a_dash_without_a_list_and_a_dot_with_an_empty_one(
-    content: str | None, cell: str
+def test_without_a_list_the_open_column_reads_a_dash_and_o_says_so_and_an_empty_one_reads_a_dot(
+    content: str | None, cell: str, listed_as: str
 ) -> None:
     file = FakeToReview()
     file.text = content
@@ -1905,6 +1905,23 @@ def test_the_open_column_reads_a_dash_without_a_list_and_a_dot_with_an_empty_one
         "Zeta": (DASH, DASH, "1", "·", "·", "·", "1", "·", "·", cell),
     }
     assert app.view.status == ""
+    press(app, "o", "j", "k")
+    assert [row.strip() for row in draw(app, NOW)[1:-1] if row.strip()] == [listed_as]
+
+
+@pytest.mark.parametrize(
+    ("with_a_task", "prs", "downs"),
+    [(True, [open_pr(LOOSE_OPEN_PR, in_repo="org/loose")], 2), (False, [], 1)],
+    ids=["with-tasks-and-open-prs", "with-neither"],
+)
+def test_enter_on_a_real_project_called_others_opens_the_project(with_a_task: bool, prs: list, downs: int) -> None:
+    fake = FakeTasks()
+    fake.projects.append(entry("Others"))
+    if with_a_task:
+        fake.tasks[7] = make_task(7, "Others", "todo")
+    app = open_listing_app(open_file(*prs), fake)
+    press(app, *["j"] * downs, "enter")
+    assert (app.view.project, app.view.project_open, app.view.links) == ("Others", True, False)
 
 
 def raw_open(value: object) -> str:
@@ -2013,7 +2030,7 @@ def test_the_link_list_moves_and_scrolls_goes_back_where_it_was_and_holds_throug
     repos = (repo("org/app", "Acme"), repo("org/beta", "Beta"))
     file = open_file(*acme_prs, *beta_prs[:2], repos=repos)
     app = open_listing_app(file)
-    press(app, "enter", "j")
+    press(app, "enter", "j", "f")
     before, where = draw(app, NOW, 80, 10), place(app)
     app.key("o")
     walked = []
@@ -2028,6 +2045,13 @@ def test_the_link_list_moves_and_scrolls_goes_back_where_it_was_and_holds_throug
         app.key("k")
         walked_back.append(marked_prs(app))
     assert walked_back == walked[::-1]
+    press(app, "j", "j")
+    assert marked_prs(app) == "Change 2"
+    file.text = open_file(*acme_prs[:2], *acme_prs[3:], *beta_prs[:2], repos=repos).text
+    app.refresh()
+    assert marked_prs(app) == "Change 3"
+    file.text = open_file(*acme_prs, *beta_prs[:2], repos=repos).text
+    app.refresh()
     listed_rows = draw(app, NOW, 80, 10)
     app.key("enter")
     assert draw(app, NOW, 80, 10) == listed_rows
@@ -2038,6 +2062,11 @@ def test_the_link_list_moves_and_scrolls_goes_back_where_it_was_and_holds_throug
     selected = marked_prs(app)
     assert selected in list(beta)[:2]
     file.text = open_file(*acme_prs, beta_prs[2], *beta_prs[:2], repos=repos).text
+    app.refresh()
+    assert marked_prs(app) == selected
+    readable, file.text = file.text, "{"
+    app.refresh()
+    file.text = readable
     app.refresh()
     assert marked_prs(app) == selected
     file.text = open_file(*acme_prs, repos=repos).text
@@ -2072,15 +2101,31 @@ def test_task_keys_in_the_link_list_leave_the_hidden_selection_alone_and_say_to_
     assert place(app) == where
     assert sorted(fake.calls) == OPENING
     assert (aoe.calls, spawn.calls) == ([], [])
+    press(app, "esc")
+    assert app.view.status == ""
 
 
-def test_open_pr_read_errors_say_incomplete_on_the_status_line_and_show_in_the_list() -> None:
-    errors = ("some-account: no token", "org/tool: timed out")
-    app = open_listing_app(open_file(open_pr(APP_PR), repos=(repo("org/app", "Acme"),), errors=errors))
-    status = draw(app, NOW)[-1].lower()
-    assert "open" in status
-    assert "incomplete" in status
+def test_open_pr_read_errors_say_incomplete_on_the_status_line_and_head_the_list() -> None:
+    errors = tuple(f"org/tool-{n}: timed out" for n in range(6))
+    read_errors = [f"could not read {error}" for error in errors]
+    repos = (repo("org/app", "Acme"),)
+    prs = [open_pr(f"https://github.com/org/app/pull/{n}", f"Change {n}") for n in range(8)]
+    file = open_file(*prs, repos=repos, errors=errors)
+    app = open_listing_app(file)
+    note = "open PRs incomplete, press o"
+    assert app.view.status == note
     app.key("o")
-    listed_text = "\n".join(draw(app, NOW)[1:-1])
-    for error in errors:
-        assert error in listed_text
+    top = draw(app, NOW, 80, 12)[1:-1]
+    assert [row.strip() for row in top[:6]] == read_errors
+    assert marked_prs(app) == "Change 0"
+    press(app, *["j"] * 7)
+    assert not any("could not read" in row for row in draw(app, NOW, 80, 12))
+    press(app, *["k"] * 7)
+    assert draw(app, NOW, 80, 12)[1:-1] == top
+    file.mtime = NOW - timedelta(hours=2)
+    app.refresh()
+    assert app.view.status == f"{note} · to-review.json is over 1 hour old"
+    file.text = open_file(repos=repos, errors=errors).text
+    app.refresh()
+    rows = draw(app, NOW, 80, 6)[1:-1]
+    assert [row.strip() for row in rows] == read_errors[:4]
