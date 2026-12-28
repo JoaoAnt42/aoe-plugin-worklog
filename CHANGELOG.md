@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/JoaoAnt42/aoe-plugin-worklog/compare/v0.7.1...v0.8.0) (2026-12-28)
+
+
+### Features
+
+* show every project, with auto review and active columns ([#25](https://github.com/JoaoAnt42/aoe-plugin-worklog/issues/25)) ([02acb78](https://github.com/JoaoAnt42/aoe-plugin-worklog/commit/02acb783b34e8d8f51224cc0d8f16799296a68c7))
+
 ## [0.7.1](https://github.com/JoaoAnt42/aoe-plugin-worklog/compare/v0.7.0...v0.7.1) (2026-12-26)
 
 
