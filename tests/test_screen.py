@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.builders import listings_of, own_pr, repo
+from tests.builders import DASH, column_values, listings_of, overview_table, own_pr, repo
 from worklog_terminal import model, screen, text
 
 NOW = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
@@ -25,6 +25,10 @@ SIZES = (
     (80, 24),
     (200, 60),
 )
+LONG_COUNTS = ["me", "blocked", "review", "running", "later", "asked", "prs"]
+SHORT_COUNTS = ["me", "blk", "rev", "run", "ltr", "ask", "prs"]
+LONG_SETTINGS = ["auto", "active"]
+SHORT_SETTINGS = ["auto", "act"]
 
 
 def make_task(task_id: int, **overrides: object) -> model.Task:
@@ -98,6 +102,15 @@ def render(
     return screen.frame(view or model.ViewState(), tasks, cols, rows, NOW)
 
 
+def counts_rows(rows: list[str], columns: list[str] = LONG_COUNTS) -> list[list[str | None]]:
+    return [[name, *values] for name, values in column_values(rows, *columns).items()]
+
+
+def ends_by_column(header: str, row: str, columns: list[str]) -> list[int]:
+    ends = dict(zip(header.split(), (match.end() for match in re.finditer(r"\S+", row[1:])), strict=True))
+    return [ends[column] for column in columns]
+
+
 def test_clean_strips_every_escape_and_control_character() -> None:
     assert text.clean(HOSTILE) == "abc d"
 
@@ -134,17 +147,16 @@ def test_overview_has_a_header_and_one_aligned_count_row_per_project_sorted_igno
     ]
     rows = render(tasks, view_at("overview", project="beta"), cols=80, rows=20)
     header = rows[1]
-    assert header.split() == ["project", "me", "blocked", "review", "running", "later", "asked", "prs"]
-    header_ends = [m.end() for m in re.finditer(r"\S+", header)][1:]
+    assert header.split() == ["project", *LONG_SETTINGS, *LONG_COUNTS]
     body = rows[2:5]
-    assert [row[1:].split()[0] for row in body] == ["Acme", "beta", "Zeta"]
-    assert [row[1:].split()[1:] for row in body] == [
-        ["1", "1", "·", "13", "·", "·", "·"],
-        ["·", "3", "·", "·", "2", "·", "·"],
-        ["·", "·", "1", "·", "·", "·", "·"],
+    assert counts_rows(rows)[:3] == [
+        ["Acme", "1", "1", "·", "13", "·", "·", "·"],
+        ["beta", "·", "3", "·", "·", "2", "·", "·"],
+        ["Zeta", "·", "·", "1", "·", "·", "·", "·"],
     ]
     for row in body:
-        assert [m.end() for m in re.finditer(r"\S+", row)][-7:] == header_ends
+        columns = [*LONG_SETTINGS, *LONG_COUNTS]
+        assert ends_by_column(header, row, columns) == ends_by_column(header, header, columns)
     assert [row[0] for row in body] == [" ", ">", " "]
     assert "web" not in "\n".join(rows)
 
@@ -154,11 +166,11 @@ def test_overview_cuts_a_long_project_name_before_any_count() -> None:
     rows = render(
         bucketed(name, 1, me=1, blocked=2, review=3, running=4, later=5), view_at("overview", project=name), cols=56
     )
-    assert rows[1].split() == ["project", "me", "blocked", "review", "running", "later", "asked", "prs"]
-    tokens = rows[2][1:].split()
-    assert tokens[0].startswith("Pxx")
-    assert tokens[0].endswith("…")
-    assert tokens[1:] == ["1", "2", "3", "4", "5", "·", "·"]
+    assert rows[1].split() == ["project", *SHORT_SETTINGS, *SHORT_COUNTS]
+    [[cut, *counts]] = counts_rows(rows, SHORT_COUNTS)
+    assert cut.startswith("Pxx")
+    assert cut.endswith("…")
+    assert counts == ["1", "2", "3", "4", "5", "·", "·"]
 
 
 def test_project_view_names_the_project_then_lists_each_non_empty_bucket_with_its_task_rows() -> None:
@@ -494,8 +506,8 @@ def test_overview_counts_prs_per_project_and_gives_a_row_to_one_with_only_prs_or
     )
     tasks = [*bucketed("Zeta", 100, review=1), *bucketed("Acme", 1, me=1)]
     rows = screen.frame(view_at("overview", project="beta"), tasks, 80, 20, NOW, listings)
-    assert rows[1].split() == ["project", "me", "blocked", "review", "running", "later", "asked", "prs"]
-    body = [row[1:].split() for row in rows[2:6]]
+    assert rows[1].split() == ["project", *LONG_SETTINGS, *LONG_COUNTS]
+    body = counts_rows(rows)
     assert body[0] == ["Acme", "1", "·", "·", "·", "·", "1", "2"]
     assert body[1] == ["beta", "·", "·", "·", "·", "·", "1", "·"]
     assert body[2][:6] == ["Gone", "·", "·", "·", "·", "·"]
@@ -579,8 +591,7 @@ def test_a_pr_listed_twice_is_counted_and_shown_once() -> None:
     )
     overview = screen.frame(view_at("overview"), [], 80, 20, NOW, listings)
     assert overview[0].startswith("1 needs you")
-    assert overview[2].split()[-2:] == ["1", "1"]
-    assert overview[3].split()[-2:] == ["1", "·"]
+    assert column_values(overview, "asked", "prs") == {"Acme": ("1", "1"), "Beta": ("1", "·")}
     rows = screen.frame(model.ViewState(project="Acme", project_open=True), [], 80, 20, NOW, listings)
     assert outline(rows) == ["asked (1)", "prs (1)"]
     assert sum("Twice listed" in row for row in rows) == 1
@@ -614,23 +625,19 @@ def test_each_unread_repo_takes_one_line_cut_to_the_width(cols: int) -> None:
 
 
 @pytest.mark.parametrize(
-    ("cols", "header"),
-    [
-        (54, ["project", "me", "blocked", "review", "running", "later", "asked", "prs"]),
-        (53, ["project", "me", "blk", "rev", "run", "ltr", "ask", "prs"]),
-    ],
+    ("cols", "counts", "settings"),
+    [(66, LONG_COUNTS, LONG_SETTINGS), (65, SHORT_COUNTS, SHORT_SETTINGS)],
 )
 def test_overview_shortens_the_headers_when_project_names_would_get_under_ten_characters(
-    cols: int, header: list[str]
+    cols: int, counts: list[str], settings: list[str]
 ) -> None:
     name = "Abcdefghij"
     tasks = bucketed(name, 1, me=1, blocked=2, review=3, running=4, later=5)
     listings = listings_of(repo("acme/app", name, listed(1, "one", asked=True)))
     rows = screen.frame(view_at("overview", project=name), tasks, cols, 10, NOW, listings)
-    assert rows[1].split() == header
-    assert rows[2][1:].split() == [name, "1", "2", "3", "4", "5", "1", "·"]
-    ends = [match.end() for match in re.finditer(r"\S+", rows[1])][1:]
-    assert [match.end() for match in re.finditer(r"\S+", rows[2])][-7:] == ends
+    assert rows[1].split() == ["project", *settings, *counts]
+    assert counts_rows(rows, counts) == [[name, "1", "2", "3", "4", "5", "1", "·"]]
+    assert ends_by_column(rows[1], rows[2], counts) == ends_by_column(rows[1], rows[1], counts)
 
 
 @pytest.mark.parametrize(
@@ -650,7 +657,7 @@ def test_pr_detail_says_the_age_of_the_newest_commit_in_days(committed_at: str, 
 
 def overview_me_counts(tasks: list[model.Task], listings: list[model.Listing]) -> dict[str, str]:
     rows = screen.frame(model.ViewState(), tasks, 80, 20, NOW, listings)
-    return {row.split()[0]: row.split()[1] for row in rows[2:-1] if row.strip()}
+    return {name: cells["me"] for name, cells in overview_table(rows).items()}
 
 
 @pytest.mark.parametrize(
@@ -696,3 +703,126 @@ def test_a_pr_of_mine_that_no_task_links_is_one_row_under_me_and_gives_its_proje
     assert outline(alone) == ["me (1)"]
     assert any("Without tasks" in row for row in alone)
     assert any("PR #8: feedback not delivered: launch cap" in row for row in alone)
+
+
+def project_tasks(*names: str) -> list[model.Task]:
+    return [make_task(number, project=name) for number, name in enumerate(names, 1)]
+
+
+def test_the_auto_column_reads_on_ask_or_off_from_the_repos_of_the_project() -> None:
+    listings = listings_of(
+        repo("acme/on", "On", auto_review="on", paused=False),
+        repo("acme/requested", "Requested", auto_review="requested", paused=False),
+        repo("acme/off", "Off", auto_review="off", paused=False),
+    )
+    rows = screen.frame(model.ViewState(), project_tasks("On", "Requested", "Off"), 80, 20, NOW, listings)
+    assert column_values(rows, "auto") == {"Off": ("off",), "On": ("on",), "Requested": ("ask",)}
+
+
+def test_differing_repos_read_part_and_one_repo_not_paused_reads_active_ignoring_repos_without_values() -> None:
+    listings = listings_of(
+        repo("a/one", "Differ", auto_review="on", paused=True),
+        repo("a/two", "Differ", auto_review="requested", paused=False),
+        repo("b/one", "Paused", auto_review="off", paused=True),
+        repo("b/two", "Paused", auto_review="off", paused=True),
+        repo("c/one", "Running", auto_review="on", paused=False),
+        repo("c/two", "Running", error="rejected"),
+        repo("d/one", "Stopped", error="rejected"),
+        repo("d/two", "Stopped", auto_review="on", paused=True),
+        repo("e/one", "Unset", error="rejected"),
+    )
+    tasks = project_tasks("Bare", "Differ", "Paused", "Running", "Stopped", "Unset")
+    rows = screen.frame(model.ViewState(), tasks, 80, 20, NOW, listings)
+    assert column_values(rows, "auto", "active") == {
+        "Bare": (DASH, DASH),
+        "Differ": ("part", "yes"),
+        "Paused": ("off", "no"),
+        "Running": ("on", "yes"),
+        "Stopped": ("on", "no"),
+        "Unset": (DASH, DASH),
+    }
+
+
+PHONE_PROJECTS = {
+    "Acme": ("requested", False, "ask", "yes"),
+    "SideThings": ("on", True, "on", "no"),
+    "Zeta": ("off", False, "off", "yes"),
+}
+
+
+def phone_listings() -> list[model.Listing]:
+    acme_prs = [listed(1, "one", asked=True), listed(2, "two"), listed(3, "three")]
+    return listings_of(
+        *(
+            repo(f"org/{name}", name, *(acme_prs if name == "Acme" else []), auto_review=auto, paused=paused)
+            for name, (auto, paused, _, _) in PHONE_PROJECTS.items()
+        )
+    )
+
+
+def phone_tasks() -> list[model.Task]:
+    return [
+        *bucketed("Acme", 1, me=1, blocked=2, review=3, running=4, later=5),
+        *bucketed("SideThings", 100, running=12),
+        *bucketed("Zeta", 200, review=1),
+    ]
+
+
+@pytest.mark.parametrize("cols", [60, 66, 80, 200])
+def test_from_60_columns_each_project_is_one_line_with_both_values_and_every_count(cols: int) -> None:
+    rows = screen.frame(model.ViewState(), phone_tasks(), cols, 20, NOW, phone_listings())
+    long = cols >= 66
+    counts = LONG_COUNTS if long else SHORT_COUNTS
+    settings = LONG_SETTINGS if long else SHORT_SETTINGS
+    assert sum(bool(row.strip()) for row in rows[2:-1]) == len(PHONE_PROJECTS)
+    assert counts_rows(rows, [*settings, *counts]) == [
+        ["Acme", "ask", "yes", "1", "2", "3", "4", "5", "1", "2"],
+        ["SideThings", "on", "no", "·", "·", "·", "12", "·", "·", "·"],
+        ["Zeta", "off", "yes", "·", "·", "1", "·", "·", "·", "·"],
+    ]
+
+
+def test_at_40_columns_each_project_is_a_name_line_with_both_values_then_a_counts_line() -> None:
+    rows = screen.frame(model.ViewState(), phone_tasks(), 40, 30, NOW, phone_listings())
+    assert all(text.cells(row) == 40 for row in rows)
+    drawn = [row[1:].split() for row in rows]
+    found = {
+        words[0]: (words[1:], drawn[index + 1])
+        for index, words in enumerate(drawn[:-1])
+        if words and words[0] in PHONE_PROJECTS
+    }
+    assert found == {
+        "Acme": (["ask", "yes"], ["1", "2", "3", "4", "5", "1", "2"]),
+        "SideThings": (["on", "no"], ["·", "·", "·", "12", "·", "·", "·"]),
+        "Zeta": (["off", "yes"], ["·", "·", "1", "·", "·", "·", "·"]),
+    }
+    labels, counts = rows[1:3]
+    for name_line, count_line in zip(rows[3:9:2], rows[4:9:2], strict=True):
+        assert ends_by_column(labels, name_line, SHORT_SETTINGS) == ends_by_column(labels, labels, SHORT_SETTINGS)
+        assert ends_by_column(counts, count_line, SHORT_COUNTS) == ends_by_column(counts, counts, SHORT_COUNTS)
+
+
+@pytest.mark.parametrize(("cols", "lines"), [(47, 2), (48, 1)])
+def test_a_project_takes_two_lines_when_its_name_would_get_under_ten_characters(cols: int, lines: int) -> None:
+    rows = screen.frame(view_at("overview"), project_tasks("Acme"), cols, 10, NOW)
+    assert len([row for row in rows[1:-1] if row.strip()]) == 2 * lines
+    assert [row[0] for row in rows[1 + lines : 1 + 2 * lines]] == [">", " "][:lines]
+
+
+@pytest.mark.parametrize("height", [7, 8, 9, 10, 11])
+def test_at_40_columns_a_scrolled_overview_starts_on_a_name_line_and_shows_the_selected_counts(height: int) -> None:
+    names = [f"Proj{number:02d}" for number in range(10)]
+    tasks = project_tasks(*names)
+    for selected in names:
+        rows = screen.frame(view_at("overview", project=selected), tasks, 40, height, NOW)
+        drawn = [row[1:].split() for row in rows[1:-1]]
+        kinds = [
+            "name" if words[0] in names else "counts"
+            for words in drawn
+            if words and (words[0] in names or all(word == "·" or word.isdigit() for word in words))
+        ]
+        assert kinds[:2] == ["name", "counts"], (selected, rows)
+        at = next((index for index, row in enumerate(rows) if row.startswith(">")), None)
+        assert at is not None, (selected, rows)
+        assert rows[at][1:].split()[0] == selected
+        assert rows[at + 1][1:].split() == ["·", "·", "·", "1", "·", "·", "·"], (selected, rows)

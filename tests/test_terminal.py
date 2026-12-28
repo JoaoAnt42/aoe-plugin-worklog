@@ -92,6 +92,11 @@ class Program:
                     return frame
         pytest.fail(f"never saw a {rows}x{cols} frame; got {out!r}")
 
+    def resize(self, rows: int, cols: int) -> list[str]:
+        termios.tcsetwinsize(self.fd, (rows, cols))
+        os.kill(self.pid, signal.SIGWINCH)
+        return self.until_frame(rows, cols)
+
     def drain_after(self, send: Callable[[], None]) -> bytes:
         send()
         return self.until(LEAVE_ALT_SCREEN, SHOW_CURSOR)
@@ -103,7 +108,7 @@ def agent_integration() -> dict:
     return agent
 
 
-def install_plugin_and_fake_tasks(tmp: Path, folder: str, reply: list[dict]) -> Path:
+def install_plugin_and_fake_tasks(tmp: Path, folder: str, reply: list[dict], projects: tuple[str, ...]) -> Path:
     plugin = tmp / folder / "plugins" / PLUGIN_ID
     plugin.mkdir(parents=True)
     shutil.copytree(
@@ -113,6 +118,8 @@ def install_plugin_and_fake_tasks(tmp: Path, folder: str, reply: list[dict]) -> 
     bindir.mkdir()
     reply_file = tmp / "reply.json"
     reply_file.write_text(json.dumps(reply))
+    projects_file = tmp / "projects.json"
+    projects_file.write_text(json.dumps([{"project": name, "subproject": "", "profile": ""} for name in projects]))
     log = tmp / "tasks.log"
     fake = bindir / "tasks"
     fake.write_text(
@@ -124,7 +131,7 @@ def install_plugin_and_fake_tasks(tmp: Path, folder: str, reply: list[dict]) -> 
         "  exit 0\n"
         "fi\n"
         'if [ "$*" = "projects --json" ]; then\n'
-        "  echo '[]'\n"
+        f"  cat {projects_file}\n"
         "  exit 0\n"
         "fi\n"
         "echo 'tasks: unexpected call' >&2\n"
@@ -135,8 +142,8 @@ def install_plugin_and_fake_tasks(tmp: Path, folder: str, reply: list[dict]) -> 
 
 
 @contextlib.contextmanager
-def running(tmp: Path, folder: str, reply: list[dict]) -> Iterator[Program]:
-    log = install_plugin_and_fake_tasks(tmp, folder, reply)
+def running(tmp: Path, folder: str, reply: list[dict], projects: tuple[str, ...] = ()) -> Iterator[Program]:
+    log = install_plugin_and_fake_tasks(tmp, folder, reply, projects)
     command = agent_integration()["command"]
     env = {"HOME": str(tmp), "PATH": f"{tmp / 'bin'}:{os.environ['PATH']}", "LANG": "C.UTF-8"}
     pid, fd = pty.fork()
@@ -220,7 +227,7 @@ def test_list_is_reread_about_every_five_seconds_with_no_keys(tmp_path: Path) ->
 
 
 def test_keys_typed_while_a_tasks_call_runs_are_discarded(tmp_path: Path) -> None:
-    with running(tmp_path, CONFIG_FOLDERS[0], ONE_NEEDS_YOU) as program:
+    with running(tmp_path, CONFIG_FOLDERS[0], ONE_NEEDS_YOU, projects=("Acme",)) as program:
         program.until(b"Acme")
         before = program.list_calls()
         (tmp_path / SLOW_MARKER).touch()
@@ -228,16 +235,20 @@ def test_keys_typed_while_a_tasks_call_runs_are_discarded(tmp_path: Path) -> Non
         program.until_calls(before + 1, seconds=4)
         os.write(program.fd, b"a")
         time.sleep(RELOAD_SECONDS + 1)
-        calls = program.log.read_text().splitlines()
-    assert not any(call.startswith("projects") for call in calls)
+        frame = program.resize(30, 100)
+    assert not frame[-1].startswith("project: ")
+
+
+def test_a_project_with_no_tasks_has_a_row_in_the_running_program(tmp_path: Path) -> None:
+    with running(tmp_path, CONFIG_FOLDERS[0], ONE_NEEDS_YOU, projects=("Acme", "Idle")) as program:
+        frame = program.until_frame(24, 80)
+    assert [row[1:].split()[0] for row in frame[2:-1] if row.strip()] == ["Acme", "Idle"]
 
 
 def test_the_frame_is_redrawn_at_the_new_size_after_a_resize(tmp_path: Path) -> None:
     with running(tmp_path, CONFIG_FOLDERS[0], ONE_NEEDS_YOU) as program:
         program.until(b"Acme")
-        termios.tcsetwinsize(program.fd, (30, 100))
-        os.kill(program.pid, signal.SIGWINCH)
-        frame = program.until_frame(30, 100)
+        frame = program.resize(30, 100)
     assert frame[0].startswith("1 needs you")
 
 

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.builders import own_pr, repo
+from tests.builders import DASH, column_values, own_pr, repo
 from worklog_terminal import model, screen
 from worklog_terminal.app import App
 from worklog_terminal.tasks_cli import Outcome
@@ -17,6 +17,8 @@ from worklog_terminal.tasks_cli import Outcome
 NOW = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
 READS = ("list", "show", "projects")
 LIST = ["list", "--json"]
+PROJECTS_CALL = ["projects", "--json"]
+OPENING = [LIST, PROJECTS_CALL]
 
 
 def make_task(task_id: int, project: str, status: str, **overrides: object) -> dict:
@@ -230,10 +232,10 @@ def reach(fake: FakeTasks, level: str) -> App:
     return app
 
 
-def test_reload_reads_the_list_first_and_opens_the_overview_on_the_first_project() -> None:
+def test_reload_reads_the_list_and_the_projects_and_opens_the_overview_on_the_first_project() -> None:
     fake = FakeTasks()
     app = open_app(fake)
-    assert fake.calls == [LIST]
+    assert sorted(fake.calls) == OPENING
     assert app.view.project == "Acme"
     assert app.view.project_open is False
     assert app.view.detail is False
@@ -316,7 +318,7 @@ def test_n_runs_nothing_and_changes_no_view_state(level: str) -> None:
     before = app.view
     app.key("n")
     assert app.view == before
-    assert fake.calls == [LIST]
+    assert sorted(fake.calls) == OPENING
 
 
 @pytest.mark.parametrize(
@@ -336,7 +338,7 @@ def test_task_keys_in_the_overview_run_nothing_and_say_what_is_missing(key: str,
     app.key(key)
     assert app.view.status == status
     assert app.view.prompt is None
-    assert fake.calls == [LIST]
+    assert sorted(fake.calls) == OPENING
     assert aoe.calls == []
     assert spawn.calls == []
 
@@ -356,14 +358,14 @@ def test_r_reloads_the_list() -> None:
     fake = FakeTasks()
     app = open_app(fake)
     app.key("r")
-    assert fake.calls == [LIST, LIST]
+    assert sorted(fake.calls[2:]) == OPENING
 
 
 def test_d_on_todo_asks_before_running_anything() -> None:
     fake = FakeTasks()
     app = start(fake, 1, "d")
     assert app.view.prompt is not None
-    assert fake.calls == [LIST]
+    assert sorted(fake.calls) == OPENING
 
 
 @pytest.mark.parametrize(
@@ -373,7 +375,7 @@ def test_d_on_todo_asks_before_running_anything() -> None:
 def test_d_confirmed_rereads_then_marks_done_then_reloads(task_id: int, expected_status: str) -> None:
     fake = FakeTasks()
     app = start(fake, task_id, "d", "y")
-    assert fake.calls[1:] == [["show", str(task_id), "--json"], ["done", str(task_id)], LIST]
+    assert fake.calls[2:] == [["show", str(task_id), "--json"], ["done", str(task_id)], LIST]
     assert app.view.status == expected_status
     assert app.view.prompt is None
 
@@ -491,7 +493,7 @@ def test_w_enter_rereads_then_sets_the_typed_text(typed: tuple[str, ...], expect
     fake = FakeTasks()
     app = start(fake, 1, "w", *typed)
     app.key("enter")
-    assert fake.calls[1:3] == [["show", "1", "--json"], ["set", "1", expected_arg]]
+    assert fake.calls[2:4] == [["show", "1", "--json"], ["set", "1", expected_arg]]
     assert app.view.prompt is None
 
 
@@ -729,7 +731,7 @@ def test_refresh_makes_no_tasks_call_while_a_prompt_is_open() -> None:
     fake = FakeTasks()
     app = start(fake, 1, "w", "x")
     app.refresh()
-    assert fake.calls == [LIST]
+    assert sorted(fake.calls) == OPENING
     assert app.view.prompt_text == "x"
 
 
@@ -737,7 +739,8 @@ def test_refresh_reads_the_list_when_no_prompt_is_open() -> None:
     fake = FakeTasks()
     app = open_app(fake)
     app.refresh()
-    assert fake.calls == [LIST, LIST]
+    assert sorted(fake.calls[:2]) == OPENING
+    assert fake.calls[2:] == [LIST]
 
 
 def test_done_writes_nothing_when_the_reread_task_has_another_title() -> None:
@@ -853,7 +856,6 @@ def test_a_reload_with_fewer_entries_clamps_detail_index_to_the_new_last() -> No
     assert app.view.detail_index == 0
 
 
-PROJECTS_CALL = ["projects", "--json"]
 AOE_LIST_ACME = ["list", "--json", "-p", "acme"]
 DEFAULT_QUESTION = "Where does this stand?"
 
@@ -903,7 +905,7 @@ def test_esc_closes_the_ask_prompt_and_runs_nothing() -> None:
     fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
     app = start(fake, 3, "c", "h", "i", "esc", aoe=aoe, spawn=spawn)
     assert app.view.prompt is None
-    assert fake.calls == [LIST]
+    assert sorted(fake.calls) == OPENING
     assert aoe.calls == []
     assert spawn.calls == []
 
@@ -913,7 +915,7 @@ def test_c_with_an_empty_list_says_select_a_task_first_and_opens_no_prompt() -> 
     fake.tasks.clear()
     app = open_app(fake, aoe, spawn)
     app.key("c")
-    assert app.view.project is None
+    assert app.view.project == "Acme"
     assert app.view.status == "select a task first"
     assert app.view.prompt is None
     assert aoe.calls == []
@@ -1249,7 +1251,7 @@ def open_listing_app(
 
 
 def shown(app: App) -> list[str]:
-    return screen.frame(app.view, app.tasks, 200, 40, NOW, app.listings)
+    return screen.frame(app.view, app.tasks, 200, 40, NOW, app.listings, app.projects)
 
 
 @pytest.mark.parametrize(
@@ -1315,9 +1317,7 @@ def test_with_no_prs_to_list_the_tasks_show_with_an_empty_prs_column_and_no_stat
         file.text = None
     app = open_listing_app(file)
     rows = shown(app)
-    assert rows[1].split()[-1] == "prs"
-    assert [row[1:].split()[0] for row in rows[2:] if row.strip()] == ["Acme", "Zeta"]
-    assert [row.split()[-1] for row in rows[2:4]] == ["·", "·"]
+    assert column_values(rows, "prs") == {"Acme": ("·",), "Zeta": ("·",)}
     assert app.view.status == ""
 
 
@@ -1380,7 +1380,7 @@ def test_a_to_review_file_over_an_hour_old_says_so_and_lists_its_prs_without_cou
     file = FakeToReview(repo("beta/app", "Beta", *prs), age=timedelta(minutes=minutes))
     app = open_listing_app(file)
     assert app.view.status == ("to-review.json is over 1 hour old" if says_so else "")
-    assert [row.split()[-2:] for row in shown(app)[:-1] if "Beta" in row] == [["1", "1"]]
+    assert column_values(shown(app), "asked", "prs")["Beta"] == ("1", "1")
     assert model.count([], NOW, app.listings) == (0 if says_so else 1)
 
 
@@ -1546,7 +1546,7 @@ def test_task_keys_on_a_pr_refuse(kind: str, key: str, view: tuple[str, ...]) ->
     press(app, key)
     assert app.view.status
     assert app.view.prompt is None
-    assert fake.calls == [LIST]
+    assert sorted(fake.calls) == OPENING
     assert aoe.calls == []
     assert spawn.calls == []
 
@@ -1600,5 +1600,197 @@ def test_my_prs_stay_under_me_in_an_old_file_but_no_longer_add_to_needs_you(minu
     file = FakeToReview(repo("beta/app", "Beta", mine=mine), age=timedelta(minutes=minutes))
     rows = shown(open_listing_app(file, fake))
     assert rows[0].startswith(needs)
-    me = {row[1:].split()[0]: row[1:].split()[1] for row in rows[2:-1] if row.strip()}
-    assert me == {"Acme": "3", "Beta": "1", "Zeta": "1"}
+    assert column_values(rows, "me") == {"Acme": ("3",), "Beta": ("1",), "Zeta": ("1",)}
+
+
+def entry(project: str, subproject: str = "") -> dict:
+    return {"project": project, "subproject": subproject, "profile": "acme"}
+
+
+def overview_names(app: App) -> list[str]:
+    return list(column_values(shown(app)))
+
+
+def test_the_overview_has_a_row_for_every_project_of_tasks_projects_read_on_start_and_on_r() -> None:
+    fake = FakeTasks()
+    fake.projects = [entry("Zeta"), entry("Idle", "web"), entry("abacus"), entry("abacus", "web")]
+    app = open_app(fake)
+    assert overview_names(app) == ["abacus", "Acme", "Idle", "Zeta"]
+    walked = [app.view.project]
+    for _ in range(3):
+        app.key("j")
+        walked.append(app.view.project)
+    assert walked == ["abacus", "Acme", "Idle", "Zeta"]
+    fake.projects.append(entry("Later"))
+    app.key("r")
+    assert overview_names(app) == ["abacus", "Acme", "Idle", "Later", "Zeta"]
+
+
+@pytest.mark.parametrize(
+    ("break_it", "why"),
+    [
+        pytest.param(
+            lambda fake: fake.failing.update(projects="tasks: database is locked"),
+            "tasks: database is locked",
+            id="command-fails",
+        ),
+        pytest.param(lambda fake: fake.raw.update(projects="{not json"), "not json", id="not-json"),
+        pytest.param(lambda fake: fake.raw.update(projects="{}"), "reply is not a list", id="not-a-list"),
+        pytest.param(
+            lambda fake: fake.raw.update(projects=json.dumps([{"project": "Other"}])),
+            "subproject is missing",
+            id="wrong-shape",
+        ),
+    ],
+)
+def test_a_failed_projects_read_keeps_the_last_rows_and_says_why_while_the_tasks_refresh(
+    break_it: Callable[[FakeTasks], object], why: str
+) -> None:
+    fake = FakeTasks()
+    fake.projects.append(entry("Idle"))
+    app = open_app(fake)
+    break_it(fake)
+    app.key("r")
+    assert why in app.view.status
+    assert overview_names(app) == ["Acme", "Idle", "Zeta"]
+    fake.tasks[7] = make_task(7, "Acme", "todo")
+    app.refresh()
+    assert 7 in [task.id for task in app.tasks]
+    assert why in app.view.status
+    assert overview_names(app) == ["Acme", "Idle", "Zeta"]
+    app.key("d")
+    assert "select a task first" in app.view.status
+    assert why in app.view.status
+    assert fake.calls.count(PROJECTS_CALL) == 2
+    fake.failing.clear()
+    fake.raw.clear()
+    app.key("r")
+    assert why not in app.view.status
+
+
+def test_a_projects_read_that_fails_on_start_still_shows_and_refreshes_the_tasks_and_says_why() -> None:
+    fake = FakeTasks()
+    fake.failing["projects"] = "tasks: projects file missing"
+    app = open_app(fake)
+    assert "tasks: projects file missing" in app.view.status
+    assert overview_names(app) == ["Acme", "Zeta"]
+    fake.tasks[7] = make_task(7, "Beta", "todo")
+    app.refresh()
+    assert overview_names(app) == ["Acme", "Beta", "Zeta"]
+    assert "tasks: projects file missing" in app.view.status
+
+
+@pytest.mark.parametrize("keys", [("a",), ("enter", "c", "x", "enter")], ids=["a", "c"])
+def test_an_error_of_a_projects_read_by_a_or_c_goes_away_on_the_next_read_that_works(keys: tuple[str, ...]) -> None:
+    fake = FakeTasks()
+    app = open_app(fake)
+    fake.failing["projects"] = "tasks: database is locked"
+    press(app, *keys)
+    assert app.view.status == "tasks: database is locked"
+    app.refresh()
+    assert app.view.status == "tasks: database is locked"
+    fake.failing.clear()
+    app.key("r")
+    assert app.view.status == ""
+
+
+@pytest.mark.parametrize("keys", [("a", "esc"), ("enter", "c", "x", "enter", "esc")], ids=["a", "c"])
+def test_a_projects_read_by_a_or_c_updates_the_overview_rows(keys: tuple[str, ...]) -> None:
+    fake = FakeTasks()
+    app = open_app(fake)
+    fake.projects.append(entry("Idle"))
+    press(app, *keys)
+    assert overview_names(app) == ["Acme", "Idle", "Zeta"]
+
+
+@pytest.mark.parametrize("key", ["r", "a"])
+def test_the_project_next_in_line_is_selected_when_the_selected_one_leaves_tasks_projects(key: str) -> None:
+    fake = FakeTasks()
+    fake.projects += [entry("Idle"), entry("Later")]
+    app = open_app(fake)
+    press(app, "j")
+    assert app.view.project == "Idle"
+    fake.projects = [found for found in fake.projects if found["project"] != "Idle"]
+    app.key(key)
+    assert app.view.project == "Later"
+
+
+def test_the_first_project_is_selected_when_only_the_tasks_cannot_be_read_on_start() -> None:
+    fake = FakeTasks()
+    fake.projects = [entry("Zeta"), entry("Acme")]
+    fake.failing["list"] = "tasks: database is locked"
+    app = open_app(fake)
+    assert app.view.project == "Acme"
+    assert app.view.status == "tasks: database is locked"
+
+
+def test_an_empty_projects_answer_shows_the_rows_of_the_tasks_with_no_error() -> None:
+    fake = FakeTasks()
+    fake.projects = []
+    app = open_app(fake)
+    assert PROJECTS_CALL in fake.calls
+    assert overview_names(app) == ["Acme", "Zeta"]
+    assert app.view.status == ""
+
+
+def body(app: App) -> list[str]:
+    return [row.strip() for row in shown(app)[1:-1] if row.strip()]
+
+
+def test_a_project_with_no_tasks_opens_says_no_tasks_and_stays_open_on_a_refresh() -> None:
+    fake = FakeTasks()
+    fake.projects.append(entry("Idle"))
+    app = open_app(fake)
+    press(app, "j", "enter")
+    assert (app.view.project, app.view.project_open) == ("Idle", True)
+    for reread in (app.refresh, app.reload):
+        reread()
+        assert (app.view.project, app.view.project_open, app.view.selected) == ("Idle", True, None)
+        assert body(app) == ["Idle", "no tasks"]
+
+
+def test_a_project_whose_last_task_goes_away_while_open_stays_open_and_says_no_tasks() -> None:
+    fake = FakeTasks()
+    app = open_app(fake)
+    press(app, "j", "enter")
+    del fake.tasks[5], fake.tasks[6]
+    app.refresh()
+    assert (app.view.project, app.view.project_open, app.view.selected) == ("Zeta", True, None)
+    assert body(app) == ["Zeta", "no tasks"]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [None, FakeToReview(repo("acme/app", "Acme")).text],
+    ids=["no-file", "older-pr-sweep"],
+)
+def test_with_no_auto_review_or_paused_value_both_columns_read_a_dash_with_no_error(content: str | None) -> None:
+    file = FakeToReview()
+    file.text = content
+    app = open_listing_app(file)
+    assert column_values(shown(app), "auto", "active") == {"Acme": (DASH, DASH), "Zeta": (DASH, DASH)}
+    assert app.view.status == ""
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        pytest.param("auto_review", "always", id="auto_review-other-value"),
+        pytest.param("auto_review", True, id="auto_review-bool"),
+        pytest.param("auto_review", None, id="auto_review-null"),
+        pytest.param("auto_review", ["on"], id="auto_review-list"),
+        pytest.param("paused", "false", id="paused-text"),
+        pytest.param("paused", 0, id="paused-number"),
+        pytest.param("paused", None, id="paused-null"),
+    ],
+)
+def test_a_bad_auto_review_or_paused_makes_the_file_malformed_and_both_columns_read_a_dash(
+    key: str, value: object
+) -> None:
+    good = {"auto_review": "on", "paused": False}
+    file = FakeToReview(repo("acme/app", "Acme", **good), repo("zeta/app", "Zeta", **{**good, key: value}))
+    app = open_listing_app(file)
+    assert app.view.status.startswith("to-review.json unreadable: ")
+    assert key in app.view.status
+    assert column_values(shown(app), "auto", "active") == {"Acme": (DASH, DASH), "Zeta": (DASH, DASH)}
+    assert sorted(task.id for task in app.tasks) == [1, 2, 3, 4, 5, 6]

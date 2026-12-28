@@ -12,6 +12,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
 BUCKETS = ("me", "blocked", "review", "running", "later")
+AUTO_REVIEW = {"on": "on", "requested": "ask", "off": "off"}
+NO_VALUE = "\u2013"
 
 
 class ParseError:
@@ -105,6 +107,8 @@ class Listing:
     prs: tuple[PullRequest, ...]
     stale: bool = False
     mine: tuple[OwnPr, ...] = ()
+    auto_review: str | None = None
+    paused: bool | None = None
 
 
 Row = Task | tuple[str, PullRequest | OwnPr]
@@ -235,6 +239,24 @@ def _own_pr(item: dict[str, object]) -> OwnPr:
     return OwnPr(_text(item, "url"), _text(item, "title"), _text(item, "reason"))
 
 
+def _auto_review(item: dict[str, object]) -> str | None:
+    if "auto_review" not in item:
+        return None
+    value = item["auto_review"]
+    if not isinstance(value, str) or value not in AUTO_REVIEW:
+        raise _InvalidError("auto_review is not on, requested or off")
+    return value
+
+
+def _paused(item: dict[str, object]) -> bool | None:
+    if "paused" not in item:
+        return None
+    value = item["paused"]
+    if not isinstance(value, bool):
+        raise _InvalidError("paused is not a bool")
+    return value
+
+
 def _listing(item: dict[str, object]) -> Listing:
     return Listing(
         _text(item, "repo"),
@@ -242,6 +264,8 @@ def _listing(item: dict[str, object]) -> Listing:
         _optional_text(item, "error"),
         tuple(_pull_request(pr) for pr in _objects(item, "prs")),
         mine=tuple(_own_pr(pr) for pr in _objects(item, "mine")) if "mine" in item else (),
+        auto_review=_auto_review(item),
+        paused=_paused(item),
     )
 
 
@@ -252,6 +276,15 @@ def parse_to_review(raw: str) -> list[Listing] | ParseError:
         return ParseError(f"not json: {error}")
     except _InvalidError as error:
         return ParseError(str(error))
+
+
+def auto_and_active(listings: Sequence[Listing], project: str) -> tuple[str, str]:
+    own = [listing for listing in listings if listing.project == project]
+    reviews = {AUTO_REVIEW[listing.auto_review] for listing in own if listing.auto_review is not None}
+    paused = [listing.paused for listing in own if listing.paused is not None]
+    auto = "part" if len(reviews) > 1 else next(iter(reviews), NO_VALUE)
+    active = ("no" if all(paused) else "yes") if paused else NO_VALUE
+    return auto, active
 
 
 def waiting_prs(listings: Sequence[Listing], project: str) -> list[tuple[str, PullRequest]]:
@@ -432,7 +465,9 @@ def _order(name: str, tasks: list[Task]) -> list[Task]:
     return sorted(tasks, key=lambda t: t.id)
 
 
-def grouped(tasks: list[Task], now: datetime, listings: Sequence[Listing] = ()) -> dict[str, dict[str, list[Task]]]:
+def grouped(
+    tasks: list[Task], now: datetime, listings: Sequence[Listing] = (), projects: Sequence[str] = ()
+) -> dict[str, dict[str, list[Task]]]:
     linked = _linked(tasks)
     listed = {
         listing.project
@@ -441,7 +476,7 @@ def grouped(tasks: list[Task], now: datetime, listings: Sequence[Listing] = ()) 
     }
     groups: dict[str, dict[str, list[Task]]] = {
         project: {name: [] for name in BUCKETS}
-        for project in sorted(listed | {t.project for t in tasks}, key=lambda p: (p.casefold(), p))
+        for project in sorted(listed.union(projects, (t.project for t in tasks)), key=lambda p: (p.casefold(), p))
     }
     for task in tasks:
         groups[task.project][bucket(task, now, listings)].append(task)
@@ -450,10 +485,12 @@ def grouped(tasks: list[Task], now: datetime, listings: Sequence[Listing] = ()) 
     }
 
 
-def sections(tasks: list[Task], now: datetime, listings: Sequence[Listing] = ()) -> dict[str, dict[str, list[Row]]]:
+def sections(
+    tasks: list[Task], now: datetime, listings: Sequence[Listing] = (), projects: Sequence[str] = ()
+) -> dict[str, dict[str, list[Row]]]:
     linked = _linked(tasks)
     found: dict[str, dict[str, list[Row]]] = {}
-    for project, buckets in grouped(tasks, now, listings).items():
+    for project, buckets in grouped(tasks, now, listings, projects).items():
         waiting = waiting_prs(listings, project)
         rows: dict[str, list[Row]] = {name: [*bucketed] for name, bucketed in buckets.items()}
         rows["me"] += _unlinked(_own_in(listings, project), linked)

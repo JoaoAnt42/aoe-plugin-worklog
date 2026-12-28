@@ -17,6 +17,8 @@ DETAIL_INDENT = "      "
 LINK_PREFIX = "link: "
 COLUMNS = (*model.BUCKETS, "asked", "prs")
 SHORT_COLUMNS = ("me", "blk", "rev", "run", "ltr", "ask", "prs")
+SETTINGS = ("auto", "active")
+SHORT_SETTINGS = ("auto", "act")
 MIN_PROJECT_ROOM = 10
 
 Body = tuple[list[str], list[str], tuple[int, int] | None]
@@ -32,23 +34,39 @@ def _counts(names: Sequence[str], values: Iterable[str]) -> str:
     return "".join(f" {value:>{len(name)}}" for name, value in zip(names, values, strict=True))
 
 
-def _overview(view: ViewState, tasks: list[Task], cols: int, now: datetime, listings: Sequence[Listing]) -> Body:
-    groups = model.sections(tasks, now, listings)
+def _project_lines(arrow: str, name: str, settings: str, counts: str, *, stacked: bool) -> list[str]:
+    if stacked:
+        return [f"{arrow} {name}{settings}", f"{UNSELECTED} {counts}"]
+    return [f"{arrow} {name}{settings}{counts}"]
+
+
+def _overview(  # noqa: PLR0913, PLR0917
+    view: ViewState,
+    tasks: list[Task],
+    cols: int,
+    now: datetime,
+    listings: Sequence[Listing],
+    projects: Sequence[str],
+) -> Body:
+    groups = model.sections(tasks, now, listings, projects)
     if not groups:
         return [], ["no tasks"], None
-    names = COLUMNS
-    if cols - 2 - cells(_counts(names, names)) < MIN_PROJECT_ROOM:
-        names = SHORT_COLUMNS
-    labels = _counts(names, names)
-    room = max(cols - 2 - cells(labels), 0)
-    header = f"{UNSELECTED} {pad('project', room)}{labels}"
+    settings, names = SETTINGS, COLUMNS
+    if cols - 2 - cells(_counts((*settings, *names), (*settings, *names))) < MIN_PROJECT_ROOM:
+        settings, names = SHORT_SETTINGS, SHORT_COLUMNS
+    setting_labels, labels = _counts(settings, settings), _counts(names, names)
+    stacked = cols - 2 - cells(setting_labels + labels) < MIN_PROJECT_ROOM
+    room = max(cols - 2 - cells(setting_labels if stacked else setting_labels + labels), 0)
+    header = _project_lines(UNSELECTED, pad("project", room), setting_labels, labels, stacked=stacked)
     lines = []
     for project, found in groups.items():
         arrow = SELECTED if project == view.project else UNSELECTED
+        values = _counts(settings, model.auto_and_active(listings, project))
         counts = _counts(names, [str(len(rows)) if rows else "·" for rows in found.values()])
-        lines.append(f"{arrow} {pad(clean(project), room)}{counts}")
+        lines.extend(_project_lines(arrow, pad(clean(project), room), values, counts, stacked=stacked))
     focus = next((index for index, project in enumerate(groups) if project == view.project), None)
-    return [header], lines, None if focus is None else (focus, 1)
+    height = len(header)
+    return header, lines, None if focus is None else (focus * height, height)
 
 
 def _reason(pr: OwnPr) -> str:
@@ -150,12 +168,13 @@ def _focus(span: tuple[int, int] | None, height: int) -> int | None:
     return start + length // 2 if length <= height else start
 
 
-def _window(lines: list[str], focus: int | None, height: int) -> list[str]:
+def _window(lines: list[str], focus: int | None, height: int, step: int) -> list[str]:
     if height <= 0:
         return []
     start = 0
     if focus is not None and len(lines) > height:
         start = max(0, min(focus - height // 2, len(lines) - height))
+        start += -start % step
     return lines[start : start + height]
 
 
@@ -168,12 +187,19 @@ def _last_row(view: ViewState, cols: int) -> str:
 
 
 def frame(  # noqa: PLR0913, PLR0917
-    view: ViewState, tasks: list[Task], cols: int, rows: int, now: datetime, listings: Sequence[Listing] = ()
+    view: ViewState,
+    tasks: list[Task],
+    cols: int,
+    rows: int,
+    now: datetime,
+    listings: Sequence[Listing] = (),
+    projects: Sequence[str] = (),
 ) -> list[str]:
     needs = _needs_you_line(model.count(tasks, now, listings))
     opened = view.project_open and view.detail
     task = next((t for t in tasks if t.id == view.selected), None) if opened else None
     found = model.find_pr(listings, view.project, view.selected) if opened else None
+    step = 1
     if task:
         fixed, lines, span = _detail(view, task, cols, now, listings)
     elif found:
@@ -181,9 +207,10 @@ def frame(  # noqa: PLR0913, PLR0917
     elif view.project_open:
         fixed, lines, span = _project_view(view, tasks, cols, now, listings)
     else:
-        fixed, lines, span = _overview(view, tasks, cols, now, listings)
+        fixed, lines, span = _overview(view, tasks, cols, now, listings, projects)
+        step = span[1] if span else 1
     height = max(rows - 2, 0)
     room = max(height - len(fixed), 0)
-    body = [*fixed, *_window(lines, _focus(span, room), room)][:height]
+    body = [*fixed, *_window(lines, _focus(span, room), room, step)][:height]
     out = [needs, *body, *[""] * (height - len(body)), _last_row(view, cols)]
     return [pad(row, cols) for row in out[:rows]]
