@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.builders import DASH, column_values, own_pr, repo
+from tests.builders import DASH, column_values, draw, open_pr, own_pr, repo
 from worklog_terminal import model, screen
 from worklog_terminal.app import App
 from worklog_terminal.tasks_cli import Outcome
@@ -1794,3 +1794,293 @@ def test_a_bad_auto_review_or_paused_makes_the_file_malformed_and_both_columns_r
     assert key in app.view.status
     assert column_values(shown(app), "auto", "active") == {"Acme": (DASH, DASH), "Zeta": (DASH, DASH)}
     assert sorted(task.id for task in app.tasks) == [1, 2, 3, 4, 5, 6]
+
+
+APP_PR = "https://github.com/org/app/pull/1"
+DRAFT_PR = "https://github.com/org/app/pull/2"
+TOOL_PR = "https://github.com/org/tool/pull/3"
+LOOSE_OPEN_PR = "https://github.com/org/loose/pull/4"
+BETA_PR = "https://github.com/org/beta/pull/5"
+OVERVIEW_COUNTS = ["auto", "active", "me", "blocked", "review", "running", "later", "asked", "prs", "open"]
+
+
+def open_file(*prs: dict, repos: tuple[dict, ...] = (), errors: tuple[str, ...] = ()) -> FakeToReview:
+    file = FakeToReview()
+    file.text = json.dumps({"repos": list(repos), "open": {"prs": list(prs), "errors": list(errors)}})
+    return file
+
+
+def place(app: App) -> tuple[object, ...]:
+    view = app.view
+    return view.project, view.project_open, view.selected, view.detail, view.detail_index
+
+
+@pytest.mark.parametrize(
+    ("cols", "header"),
+    [
+        (200, ["project", *OVERVIEW_COUNTS]),
+        (60, ["project", "auto", "act", "me", "blk", "rev", "run", "ltr", "ask", "prs", "opn"]),
+    ],
+    ids=["wide", "narrow"],
+)
+def test_the_overview_counts_my_open_prs_last_and_a_project_with_only_those_can_be_opened(
+    cols: int, header: list[str]
+) -> None:
+    prs = [open_pr(APP_PR), open_pr(DRAFT_PR, draft=True), open_pr(BETA_PR, in_repo="org/beta")]
+    app = open_listing_app(open_file(*prs, repos=(repo("org/app", "Acme"), repo("org/beta", "Beta"))))
+    rows = draw(app, NOW, cols)
+    assert rows[1].split() == header
+    assert column_values(rows, header[-1]) == {"Acme": ("2",), "Beta": ("1",), "Zeta": ("·",)}
+    press(app, "j", "enter")
+    assert (app.view.project, app.view.project_open) == ("Beta", True)
+
+
+def open_counts(app: App) -> list[tuple[str, str]]:
+    return [(words[0], words[-1]) for row in draw(app, NOW)[2:-1] if (words := row[1:].split())]
+
+
+def test_an_open_pr_counts_under_its_repos_project_else_the_linking_tasks_project_else_others() -> None:
+    repo_linked, twice_linked, task_linked = (f"https://github.com/org/{name}/pull/6" for name in ("app", "two", "one"))
+    fake = FakeTasks()
+    fake.tasks = {task_id: fake.tasks[task_id] for task_id in (1, 2, 4, 5, 3, 6)}
+    shouted = f"{twice_linked.upper()}/"
+    for task_id, urls in ((3, [shouted]), (5, [repo_linked, twice_linked]), (6, [twice_linked, f"{task_linked}/"])):
+        fake.tasks[task_id]["links"] = [{"url": url, "label": None} for url in urls]
+    repos = (repo("org/app", "Acme"), repo("org/broken", "Broken", error="rejected"))
+    matched = [
+        open_pr(APP_PR, in_repo="Org/App"),
+        open_pr(repo_linked),
+        open_pr("https://github.com/org/broken/pull/7", in_repo="org/broken"),
+        open_pr(twice_linked, in_repo="org/two"),
+        open_pr(task_linked.replace("org/one", "Org/One"), in_repo="org/one"),
+    ]
+    loose = open_pr(LOOSE_OPEN_PR, in_repo="org/loose")
+    file = open_file(loose, *matched, repos=repos)
+    app = open_listing_app(file, fake)
+    assigned = [("Acme", "3"), ("Broken", "1"), ("Zeta", "1")]
+    assert open_counts(app) == [*assigned, ("Others", "1")]
+    file.text = open_file(*matched, repos=repos).text
+    app.refresh()
+    assert open_counts(app) == assigned
+    fake.projects.append(entry("Others"))
+    app.key("r")
+    assert [pair for pair in open_counts(app) if pair[0] == "Others"] == [("Others", "·")]
+    file.text = open_file(loose, *matched, repos=repos).text
+    app.refresh()
+    assert [pair for pair in open_counts(app) if pair[0] == "Others"] == [("Others", "1")]
+
+
+def test_at_40_columns_every_count_column_with_opn_is_on_screen() -> None:
+    app = open_listing_app(open_file(open_pr(APP_PR), open_pr(DRAFT_PR), repos=(repo("org/app", "Acme"),)))
+    rows = draw(app, NOW, cols=40)
+    assert rows[2].split() == ["me", "blk", "rev", "run", "ltr", "ask", "prs", "opn"]
+    counts = {
+        row[1:].split()[0]: rows[index + 1].split()
+        for index, row in enumerate(rows)
+        if row[1:].split()[:1] in (["Acme"], ["Zeta"])
+    }
+    assert counts == {
+        "Acme": ["2", "1", "1", "·", "·", "·", "·", "2"],
+        "Zeta": ["1", "·", "·", "·", "1", "·", "·", "·"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("content", "cell"),
+    [
+        (None, DASH),
+        (FakeToReview(repo("org/app", "Acme")).text, DASH),
+        (open_file(repos=(repo("org/app", "Acme"),)).text, "·"),
+    ],
+    ids=["no-file", "older-pr-sweep", "empty-list"],
+)
+def test_the_open_column_reads_a_dash_without_a_list_and_a_dot_with_an_empty_one(
+    content: str | None, cell: str
+) -> None:
+    file = FakeToReview()
+    file.text = content
+    app = open_listing_app(file)
+    assert column_values(draw(app, NOW), *OVERVIEW_COUNTS) == {
+        "Acme": (DASH, DASH, "2", "1", "1", "·", "·", "·", "·", cell),
+        "Zeta": (DASH, DASH, "1", "·", "·", "·", "1", "·", "·", cell),
+    }
+    assert app.view.status == ""
+
+
+def raw_open(value: object) -> str:
+    return json.dumps({"repos": [repo("org/app", "Acme")], "open": value})
+
+
+def bad_open() -> list:
+    cases = [
+        pytest.param(raw_open(value), why, id=name)
+        for name, value, why in (
+            ("open-null", None, "open"),
+            ("open-text", "x", "open"),
+            ("without-prs", {"errors": []}, "prs"),
+            ("prs-of-texts", {"prs": ["x"], "errors": []}, "prs"),
+            ("without-errors", {"prs": []}, "errors"),
+            ("errors-of-numbers", {"prs": [], "errors": [7]}, "errors"),
+        )
+    ]
+    for key, wrong in (("url", 7), ("title", 7), ("repo", 7), ("draft", "yes")):
+        without = {k: v for k, v in open_pr(APP_PR).items() if k != key}
+        changed = {**open_pr(APP_PR), key: wrong}
+        cases.append(pytest.param(raw_open({"prs": [without], "errors": []}), key, id=f"pr-without-{key}"))
+        cases.append(pytest.param(raw_open({"prs": [changed], "errors": []}), key, id=f"pr-{key}-wrong-type"))
+    return cases
+
+
+@pytest.mark.parametrize(("content", "why"), bad_open())
+def test_a_malformed_open_field_makes_the_file_malformed_and_the_tasks_still_show(content: str, why: str) -> None:
+    file = FakeToReview()
+    file.text = content
+    app = open_listing_app(file)
+    assert app.view.status.startswith("to-review.json unreadable: ")
+    assert why in app.view.status
+    assert "\n" not in app.view.status
+    assert not app.listings
+    assert list(column_values(draw(app, NOW))) == ["Acme", "Zeta"]
+
+
+def grouped_open_file() -> FakeToReview:
+    return open_file(
+        open_pr(LOOSE_OPEN_PR, "Loose end", "org/loose"),
+        open_pr(TOOL_PR, "Fix the tool", "org/tool"),
+        open_pr(APP_PR, "Speed up search", "org/app"),
+        open_pr(DRAFT_PR, "Try a cache", "org/app", draft=True),
+        repos=(repo("org/app", "Acme"), repo("org/tool", "Zeta")),
+    )
+
+
+def urls_on(rows: list[str]) -> list[str]:
+    return [row.strip() for row in rows if row.strip().startswith("https://")]
+
+
+def test_o_in_the_overview_lists_my_open_prs_by_project_with_title_repo_draft_and_url() -> None:
+    app = open_listing_app(grouped_open_file())
+    app.key("o")
+    rows = draw(app, NOW, cols=80)[1:-1]
+    assert sorted(urls_on(rows)) == [APP_PR, DRAFT_PR, LOOSE_OPEN_PR, TOOL_PR]
+    expected = {
+        "Speed up search": (APP_PR, "org/app", False),
+        "Try a cache": (DRAFT_PR, "org/app", True),
+        "Fix the tool": (TOOL_PR, "org/tool", False),
+        "Loose end": (LOOSE_OPEN_PR, "org/loose", False),
+    }
+    marks: list[tuple[str, int]] = []
+    for index, row in enumerate(rows):
+        words = row.removeprefix(">").split()
+        if words[:1] and words[0] in ("Acme", "Zeta", "Others"):
+            marks.append((words[0], index))
+        marks.extend((title, index) for title in expected if title in row)
+    order = [name for name, _ in marks]
+    assert order[0] == "Acme"
+    assert sorted(order[1:3]) == ["Speed up search", "Try a cache"]
+    assert order[3:] == ["Zeta", "Fix the tool", "Others", "Loose end"]
+    for (name, start), (_, end) in zip(marks, [*marks[1:], ("", len(rows))], strict=True):
+        if name not in expected:
+            continue
+        url, in_repo, draft = expected[name]
+        block = rows[start:end]
+        about = " ".join(row for row in block if row.strip() != url)
+        assert urls_on(block) == [url]
+        assert in_repo in about
+        assert ("draft" in about) is draft
+
+
+@pytest.mark.parametrize(
+    ("keys", "expected"),
+    [(("enter", "o"), [APP_PR, DRAFT_PR]), (("j", "j", "enter"), [LOOSE_OPEN_PR])],
+    ids=["o-in-a-project", "enter-on-others"],
+)
+def test_the_link_list_opened_for_a_project_holds_only_its_prs(keys: tuple[str, ...], expected: list[str]) -> None:
+    app = open_listing_app(grouped_open_file())
+    press(app, *keys)
+    assert sorted(urls_on(draw(app, NOW))) == expected
+
+
+def marked_prs(app: App) -> str:
+    marked = (row for row in draw(app, NOW, 80, 10) if row.startswith(">"))
+    return " ".join(title for row in marked for title in re.findall(r"(?:Change|Beta) \d+", row))
+
+
+def test_the_link_list_moves_and_scrolls_goes_back_where_it_was_and_holds_through_a_refresh() -> None:
+    acme = {f"Change {n}": f"https://github.com/org/app/pull/{n}" for n in range(8)}
+    beta = {f"Beta {n}": f"https://github.com/org/beta/pull/{n}" for n in (1, 2, 3)}
+    acme_prs = [open_pr(url, title) for title, url in acme.items()]
+    beta_prs = [open_pr(url, title, "org/beta") for title, url in beta.items()]
+    repos = (repo("org/app", "Acme"), repo("org/beta", "Beta"))
+    file = open_file(*acme_prs, *beta_prs[:2], repos=repos)
+    app = open_listing_app(file)
+    press(app, "enter", "j")
+    before, where = draw(app, NOW, 80, 10), place(app)
+    app.key("o")
+    walked = []
+    for key in (None, *["j"] * 7):
+        if key:
+            app.key(key)
+        walked.append(marked_prs(app))
+        assert acme.get(walked[-1]) in urls_on(draw(app, NOW, 80, 10))
+    assert sorted(walked) == sorted(acme)
+    walked_back = [walked[-1]]
+    for _ in range(7):
+        app.key("k")
+        walked_back.append(marked_prs(app))
+    assert walked_back == walked[::-1]
+    listed_rows = draw(app, NOW, 80, 10)
+    app.key("enter")
+    assert draw(app, NOW, 80, 10) == listed_rows
+    for keys in (("esc",), ("o", "o")):
+        press(app, *keys)
+        assert (draw(app, NOW, 80, 10), place(app)) == (before, where)
+    press(app, "esc", "j", "enter", "o", "j")
+    selected = marked_prs(app)
+    assert selected in list(beta)[:2]
+    file.text = open_file(*acme_prs, beta_prs[2], *beta_prs[:2], repos=repos).text
+    app.refresh()
+    assert marked_prs(app) == selected
+    file.text = open_file(*acme_prs, repos=repos).text
+    app.refresh()
+    rows = draw(app, NOW, 80, 10)
+    assert any("no open pull requests" in row for row in rows)
+    assert urls_on(rows) == []
+
+
+@pytest.mark.parametrize(
+    ("keys", "key"),
+    [
+        pytest.param(("enter", "j"), "d", id="d-on-a-todo"),
+        pytest.param(("enter", "j"), "w", id="w-on-a-todo"),
+        pytest.param(("enter", "j", "j", "enter", "j"), "f", id="f-on-a-followup"),
+        pytest.param(("enter", "j", "j", "enter"), "u", id="u-on-a-blocker"),
+        pytest.param(("enter", "j"), "c", id="c-on-a-task"),
+        pytest.param(("enter", "j", "j", "j", "j"), "c", id="c-on-a-pr"),
+    ],
+)
+def test_task_keys_in_the_link_list_leave_the_hidden_selection_alone_and_say_to_go_back(
+    keys: tuple[str, ...], key: str
+) -> None:
+    fake, aoe, spawn = FakeTasks(), FakeAoe(), FakeSpawn()
+    file = open_file(open_pr(APP_PR), repos=(repo("org/app", "Acme", listed(NEW_PR, 17)),))
+    app = open_listing_app(file, fake, aoe, spawn)
+    press(app, *keys)
+    where = place(app)
+    press(app, "o", key)
+    assert app.view.prompt is None
+    assert "back" in app.view.status.lower()
+    assert place(app) == where
+    assert sorted(fake.calls) == OPENING
+    assert (aoe.calls, spawn.calls) == ([], [])
+
+
+def test_open_pr_read_errors_say_incomplete_on_the_status_line_and_show_in_the_list() -> None:
+    errors = ("some-account: no token", "org/tool: timed out")
+    app = open_listing_app(open_file(open_pr(APP_PR), repos=(repo("org/app", "Acme"),), errors=errors))
+    status = draw(app, NOW)[-1].lower()
+    assert "open" in status
+    assert "incomplete" in status
+    app.key("o")
+    listed_text = "\n".join(draw(app, NOW)[1:-1])
+    for error in errors:
+        assert error in listed_text
