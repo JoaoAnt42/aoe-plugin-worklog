@@ -92,6 +92,11 @@ class Program:
                     return frame
         pytest.fail(f"never saw a {rows}x{cols} frame; got {out!r}")
 
+    def resize(self, rows: int, cols: int) -> list[str]:
+        termios.tcsetwinsize(self.fd, (rows, cols))
+        os.kill(self.pid, signal.SIGWINCH)
+        return self.until_frame(rows, cols)
+
     def drain_after(self, send: Callable[[], None]) -> bytes:
         send()
         return self.until(LEAVE_ALT_SCREEN, SHOW_CURSOR)
@@ -230,9 +235,7 @@ def test_keys_typed_while_a_tasks_call_runs_are_discarded(tmp_path: Path) -> Non
         program.until_calls(before + 1, seconds=4)
         os.write(program.fd, b"a")
         time.sleep(RELOAD_SECONDS + 1)
-        termios.tcsetwinsize(program.fd, (30, 100))
-        os.kill(program.pid, signal.SIGWINCH)
-        frame = program.until_frame(30, 100)
+        frame = program.resize(30, 100)
     assert not frame[-1].startswith("project: ")
 
 
@@ -245,9 +248,7 @@ def test_a_project_with_no_tasks_has_a_row_in_the_running_program(tmp_path: Path
 def test_the_frame_is_redrawn_at_the_new_size_after_a_resize(tmp_path: Path) -> None:
     with running(tmp_path, CONFIG_FOLDERS[0], ONE_NEEDS_YOU) as program:
         program.until(b"Acme")
-        termios.tcsetwinsize(program.fd, (30, 100))
-        os.kill(program.pid, signal.SIGWINCH)
-        frame = program.until_frame(30, 100)
+        frame = program.resize(30, 100)
     assert frame[0].startswith("1 needs you")
 
 

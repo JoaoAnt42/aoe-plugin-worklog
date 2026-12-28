@@ -1251,9 +1251,7 @@ def open_listing_app(
 
 
 def shown(app: App) -> list[str]:
-    names = getattr(app, "projects", None)
-    extra = () if names is None else (names,)
-    return screen.frame(app.view, app.tasks, 200, 40, NOW, app.listings, *extra)
+    return screen.frame(app.view, app.tasks, 200, 40, NOW, app.listings, app.projects)
 
 
 @pytest.mark.parametrize(
@@ -1680,6 +1678,50 @@ def test_a_projects_read_that_fails_on_start_still_shows_and_refreshes_the_tasks
     app.refresh()
     assert overview_names(app) == ["Acme", "Beta", "Zeta"]
     assert "tasks: projects file missing" in app.view.status
+
+
+@pytest.mark.parametrize("keys", [("a",), ("enter", "c", "x", "enter")], ids=["a", "c"])
+def test_an_error_of_a_projects_read_by_a_or_c_goes_away_on_the_next_read_that_works(keys: tuple[str, ...]) -> None:
+    fake = FakeTasks()
+    app = open_app(fake)
+    fake.failing["projects"] = "tasks: database is locked"
+    press(app, *keys)
+    assert app.view.status == "tasks: database is locked"
+    app.refresh()
+    assert app.view.status == "tasks: database is locked"
+    fake.failing.clear()
+    app.key("r")
+    assert app.view.status == ""
+
+
+@pytest.mark.parametrize("keys", [("a", "esc"), ("enter", "c", "x", "enter", "esc")], ids=["a", "c"])
+def test_a_projects_read_by_a_or_c_updates_the_overview_rows(keys: tuple[str, ...]) -> None:
+    fake = FakeTasks()
+    app = open_app(fake)
+    fake.projects.append(entry("Idle"))
+    press(app, *keys)
+    assert overview_names(app) == ["Acme", "Idle", "Zeta"]
+
+
+@pytest.mark.parametrize("key", ["r", "a"])
+def test_the_project_next_in_line_is_selected_when_the_selected_one_leaves_tasks_projects(key: str) -> None:
+    fake = FakeTasks()
+    fake.projects += [entry("Idle"), entry("Later")]
+    app = open_app(fake)
+    press(app, "j")
+    assert app.view.project == "Idle"
+    fake.projects = [found for found in fake.projects if found["project"] != "Idle"]
+    app.key(key)
+    assert app.view.project == "Later"
+
+
+def test_the_first_project_is_selected_when_only_the_tasks_cannot_be_read_on_start() -> None:
+    fake = FakeTasks()
+    fake.projects = [entry("Zeta"), entry("Acme")]
+    fake.failing["list"] = "tasks: database is locked"
+    app = open_app(fake)
+    assert app.view.project == "Acme"
+    assert app.view.status == "tasks: database is locked"
 
 
 def test_an_empty_projects_answer_shows_the_rows_of_the_tasks_with_no_error() -> None:

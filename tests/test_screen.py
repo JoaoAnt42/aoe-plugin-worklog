@@ -102,10 +102,6 @@ def render(
     return screen.frame(view or model.ViewState(), tasks, cols, rows, NOW)
 
 
-def counts_header(header: str) -> list[str]:
-    return [word for word in header.split() if word not in {*LONG_SETTINGS, *SHORT_SETTINGS}]
-
-
 def counts_rows(rows: list[str], columns: list[str] = LONG_COUNTS) -> list[list[str | None]]:
     return [[name, *values] for name, values in column_values(rows, *columns).items()]
 
@@ -151,8 +147,7 @@ def test_overview_has_a_header_and_one_aligned_count_row_per_project_sorted_igno
     ]
     rows = render(tasks, view_at("overview", project="beta"), cols=80, rows=20)
     header = rows[1]
-    assert counts_header(header) == ["project", *LONG_COUNTS]
-    assert set(LONG_SETTINGS) <= set(header.split())
+    assert header.split() == ["project", *LONG_SETTINGS, *LONG_COUNTS]
     body = rows[2:5]
     assert counts_rows(rows)[:3] == [
         ["Acme", "1", "1", "·", "13", "·", "·", "·"],
@@ -160,7 +155,8 @@ def test_overview_has_a_header_and_one_aligned_count_row_per_project_sorted_igno
         ["Zeta", "·", "·", "1", "·", "·", "·", "·"],
     ]
     for row in body:
-        assert ends_by_column(header, row, LONG_COUNTS) == ends_by_column(header, header, LONG_COUNTS)
+        columns = [*LONG_SETTINGS, *LONG_COUNTS]
+        assert ends_by_column(header, row, columns) == ends_by_column(header, header, columns)
     assert [row[0] for row in body] == [" ", ">", " "]
     assert "web" not in "\n".join(rows)
 
@@ -170,8 +166,7 @@ def test_overview_cuts_a_long_project_name_before_any_count() -> None:
     rows = render(
         bucketed(name, 1, me=1, blocked=2, review=3, running=4, later=5), view_at("overview", project=name), cols=56
     )
-    assert counts_header(rows[1]) == ["project", *SHORT_COUNTS]
-    assert set(SHORT_SETTINGS) <= set(rows[1].split())
+    assert rows[1].split() == ["project", *SHORT_SETTINGS, *SHORT_COUNTS]
     [[cut, *counts]] = counts_rows(rows, SHORT_COUNTS)
     assert cut.startswith("Pxx")
     assert cut.endswith("…")
@@ -511,7 +506,7 @@ def test_overview_counts_prs_per_project_and_gives_a_row_to_one_with_only_prs_or
     )
     tasks = [*bucketed("Zeta", 100, review=1), *bucketed("Acme", 1, me=1)]
     rows = screen.frame(view_at("overview", project="beta"), tasks, 80, 20, NOW, listings)
-    assert counts_header(rows[1]) == ["project", *LONG_COUNTS]
+    assert rows[1].split() == ["project", *LONG_SETTINGS, *LONG_COUNTS]
     body = counts_rows(rows)
     assert body[0] == ["Acme", "1", "·", "·", "·", "·", "1", "2"]
     assert body[1] == ["beta", "·", "·", "·", "·", "·", "1", "·"]
@@ -640,8 +635,7 @@ def test_overview_shortens_the_headers_when_project_names_would_get_under_ten_ch
     tasks = bucketed(name, 1, me=1, blocked=2, review=3, running=4, later=5)
     listings = listings_of(repo("acme/app", name, listed(1, "one", asked=True)))
     rows = screen.frame(view_at("overview", project=name), tasks, cols, 10, NOW, listings)
-    assert counts_header(rows[1]) == ["project", *counts]
-    assert set(settings) <= set(rows[1].split())
+    assert rows[1].split() == ["project", *settings, *counts]
     assert counts_rows(rows, counts) == [[name, "1", "2", "3", "4", "5", "1", "·"]]
     assert ends_by_column(rows[1], rows[2], counts) == ends_by_column(rows[1], rows[1], counts)
 
@@ -802,6 +796,17 @@ def test_at_40_columns_each_project_is_a_name_line_with_both_values_then_a_count
         "SideThings": (["on", "no"], ["·", "·", "·", "12", "·", "·", "·"]),
         "Zeta": (["off", "yes"], ["·", "·", "1", "·", "·", "·", "·"]),
     }
+    labels, counts = rows[1:3]
+    for name_line, count_line in zip(rows[3:9:2], rows[4:9:2], strict=True):
+        assert ends_by_column(labels, name_line, SHORT_SETTINGS) == ends_by_column(labels, labels, SHORT_SETTINGS)
+        assert ends_by_column(counts, count_line, SHORT_COUNTS) == ends_by_column(counts, counts, SHORT_COUNTS)
+
+
+@pytest.mark.parametrize(("cols", "lines"), [(47, 2), (48, 1)])
+def test_a_project_takes_two_lines_when_its_name_would_get_under_ten_characters(cols: int, lines: int) -> None:
+    rows = screen.frame(view_at("overview"), project_tasks("Acme"), cols, 10, NOW)
+    assert len([row for row in rows[1:-1] if row.strip()]) == 2 * lines
+    assert [row[0] for row in rows[1 + lines : 1 + 2 * lines]] == [">", " "][:lines]
 
 
 @pytest.mark.parametrize("height", [7, 8, 9, 10, 11])

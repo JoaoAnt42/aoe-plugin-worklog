@@ -139,7 +139,7 @@ class App:
             self._commands[k]()
 
     def reload(self) -> None:
-        self._read_projects(self._note_projects)
+        self._read_projects()
         self._load()
 
     def refresh(self) -> None:
@@ -179,25 +179,25 @@ class App:
     def _set(self, **changes: object) -> None:
         if "status" in changes:
             self._status = str(changes["status"])
-            note = "" if self._projects_note in self._status else self._projects_note
-            changes["status"] = " · ".join(filter(None, (self._status, self._file_note, note)))
+        note = "" if self._projects_note in self._status else self._projects_note
+        changes["status"] = " · ".join(filter(None, (self._status, self._file_note, note)))
         self.view = replace(self.view, **changes)  # type: ignore[arg-type]
 
-    def _read_projects(self, report: Callable[[str], None]) -> list[Project] | None:
+    def _read_projects(self) -> list[Project] | None:
         outcome = self._run(["projects", "--json"])
         if not outcome.ok:
-            report(outcome.error)
+            self._projects_note = outcome.error
             return None
         projects = model.parse_projects(outcome.stdout)
         if isinstance(projects, ParseError):
-            report(_unreadable(projects))
+            self._projects_note = _unreadable(projects)
             return None
+        place = self._place()
         self._project_names = list(dict.fromkeys(p.project for p in projects))
         self._projects_note = ""
+        if self.view.project is not None:
+            self._settle(*place)
         return projects
-
-    def _note_projects(self, message: str) -> None:
-        self._projects_note = message
 
     def _load(self) -> bool:
         outcome = self._run(LIST)
@@ -214,15 +214,16 @@ class App:
     def _fail_read(self, message: str) -> None:
         self._read_error = message
         self._set(status=message)
+        if self.view.project is None:
+            self._settle(0, 0)
 
     def _accept(self, tasks: list[Task]) -> None:
-        project_at = self._index(self._rows(), self.view.project)
-        task_at = self._index(self._ids(), self.view.selected)
+        place = self._place()
         self._tasks = tasks
         self._listings, self._file_note = self._load_listings()
         self._set(status="" if self._status == self._read_error else self._status)
         self._read_error = ""
-        self._settle(project_at, task_at)
+        self._settle(*place)
 
     def _load_listings(self) -> tuple[list[Listing], str]:
         try:
@@ -252,6 +253,9 @@ class App:
     def _ids(self) -> list[int | str]:
         found = self._sections().get(self.view.project or "", {})
         return [model.row_id(row) for rows in found.values() for row in rows]
+
+    def _place(self) -> tuple[int, int]:
+        return self._index(self._rows(), self.view.project), self._index(self._ids(), self.view.selected)
 
     def _settle(self, project_at: int, task_at: int) -> None:
         projects = self._rows()
@@ -460,11 +464,11 @@ class App:
             self._finish(task.id)
 
     def _ask_project(self) -> None:
-        projects = self._read_projects(lambda message: self._set(status=message))
+        projects = self._read_projects()
         if projects:
             self._pick_project(projects, 0)
-        elif projects is not None:
-            self._set(status="no projects")
+        else:
+            self._set(status="" if projects is None else "no projects")
 
     def _pick_project(self, projects: list[Project], index: int) -> None:
         self._set(prompt="project: ", prompt_text=_label(projects[index]))
@@ -541,8 +545,9 @@ class App:
         return opening
 
     def _profile(self, project: str, subproject: str | None) -> str | None:
-        projects = self._read_projects(self._say)
+        projects = self._read_projects()
         if projects is None:
+            self._say("")
             return None
         profile = model.profile_of(project, subproject, projects)
         if profile is None:
