@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/JoaoAnt42/aoe-plugin-worklog/compare/v0.8.0...v0.9.0) (2026-12-29)
+
+
+### Features
+
+* count my open pull requests per project and list their links ([#28](https://github.com/JoaoAnt42/aoe-plugin-worklog/issues/28)) ([7983729](https://github.com/JoaoAnt42/aoe-plugin-worklog/commit/79837298401f1271acad6196c643226df19d5e66))
+
 ## [0.8.0](https://github.com/JoaoAnt42/aoe-plugin-worklog/compare/v0.7.1...v0.8.0) (2026-12-28)
 
 
