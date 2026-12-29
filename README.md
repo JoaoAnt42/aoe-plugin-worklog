@@ -1,6 +1,6 @@
 # aoe-plugin-worklog
 
-An [Agent of Empires](https://github.com/agent-of-empires/agent-of-empires) plugin that shows the tasks worklog as an aoe session. It shows every project of the `tasks` CLI in a table with its task counts, lets you open a project to see its tasks, and acts on them with keys. With [PR Sweep](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep), it also lists the pull requests that wait for your review, and yours whose feedback reached no session. PR Sweep also tells it which projects get automatic reviews and which are active. It's a terminal program, so it works in the aoe TUI, the web dashboard and on a phone.
+An [Agent of Empires](https://github.com/agent-of-empires/agent-of-empires) plugin that shows the tasks worklog as an aoe session. It shows every project of the `tasks` CLI in a table with its task counts, lets you open a project to see its tasks, and acts on them with keys. With [PR Sweep](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep), it also lists the pull requests that wait for your review, and yours whose feedback reached no session. It counts the pull requests you have open per project and lists their links. PR Sweep also tells it which projects get automatic reviews and which are active. It's a terminal program, so it works in the aoe TUI, the web dashboard and on a phone.
 
 ## See it
 
@@ -16,7 +16,7 @@ Music: ["Heroic Age"](https://incompetech.com/music/royalty-free/mp3-royaltyfree
 - Python 3.11 or newer as `python3` on PATH. There is no build step and nothing to install.
 - The `tasks` CLI on PATH. The plugin reads and writes the worklog only through it.
 - The `aoe` CLI on PATH, to send a question about a task or PR to a session and to open Worklog on start.
-- Optional: PR Sweep, for the pull requests and the `auto` and `active` columns. See [PRs that wait for your review](#prs-that-wait-for-your-review), [Your PRs whose feedback reached no session](#your-prs-whose-feedback-reached-no-session) and [Auto review and active](#auto-review-and-active).
+- Optional: PR Sweep, for the pull requests and the `auto`, `active` and `open` columns. See [PRs that wait for your review](#prs-that-wait-for-your-review), [Your PRs whose feedback reached no session](#your-prs-whose-feedback-reached-no-session), [Your open pull requests](#your-open-pull-requests) and [Auto review and active](#auto-review-and-active).
 - Linux, for "Open Worklog when aoe starts". The rest works anywhere aoe does.
 
 ## Install
@@ -74,39 +74,54 @@ PR Sweep also writes your own pull requests to `to-review.json`, under `mine`, w
 - A link matches the PR's URL even if the case or a trailing slash differs.
 - `Enter` on such a row shows its title, repo, reason and URL.
 
+## Your open pull requests
+
+PR Sweep also writes every pull request you have open to `to-review.json`, under `open`. Drafts count, and so do paused repos. You need a PR Sweep newer than 0.13.0 for this, and `worklog_project` set on at least one repo.
+
+- On GitHub, it reads every repo each account in PR Sweep's settings can see. On Azure DevOps and GitLab, it reads only the repos in PR Sweep's settings.
+- The `open` column is the last one in the overview. It counts your open pull requests per project. It reads `·` for none, and `–` with no file or an older PR Sweep.
+- A pull request counts under the project of its repo in PR Sweep's settings. If the repo has no project there, it counts under the project of a task that links the pull request. If several tasks link it, the lowest task id wins.
+- Otherwise it counts under `Others`. That's the last row, and it shows only when it has pull requests. If `tasks projects` has a project called `Others`, both share one row.
+- `o` lists them by project, each with its title, repo and URL. `draft` marks a draft.
+- They don't count in `needs you`.
+- With no file or an older PR Sweep, the list says `no list from PR Sweep`.
+- If PR Sweep couldn't read an account or repo, the status line says `open PRs incomplete, press o`. The list starts with one line per error, cut to the width.
+
 ## Auto review and active
 
 The overview has two columns after the project name. Both come from PR Sweep's settings, through `to-review.json`. You need a PR Sweep newer than 0.12.2 for this, and `worklog_project` set on the repo.
 
 - `auto` shows the repo's review setting in PR Sweep. `on` means it reviews pull requests by itself. `ask` means only when your review is requested. `off` means it doesn't. `part` means the project's repos differ. The value stays the same while the repo is paused, though no review runs.
-- `active` is `yes` if any of the project's repos isn't paused, else `no`. You pause a profile with PR Sweep's `paused_profiles` setting. While a repo is paused, your own pull requests on it aren't listed. Other people's still are.
+- `active` is `yes` if any of the project's repos isn't paused, else `no`. You pause a profile with PR Sweep's `paused_profiles` setting. While a repo is paused, your own pull requests on it don't show under `me`, but they still count in `open`. Other people's are still listed.
 - A repo that PR Sweep couldn't load doesn't count in either column.
 - Both read `–` when there's nothing to go on: the project has no repo that PR Sweep could load, there's no file, or PR Sweep is older.
 
 ## Keys
 
-The screen has three levels.
+The screen has three levels, plus the list of your open pull requests.
 
-- **Overview.** One row per project in `tasks projects`, also one with nothing open. Each row has `auto` and `active`, then how many tasks sit in each of `me`, `blocked`, `review`, `running` and `later`, and how many pull requests wait in `asked` and `prs`. `me` also counts your PRs that no task links. On a narrow screen the headers shorten to `auto act` and `me blk rev run ltr ask prs`. On a narrower one, such as a phone, each project takes two lines: the name with `auto` and `act`, then the counts. `Enter` opens the selected project. `Esc` does nothing.
+- **Overview.** One row per project in `tasks projects`, also one with nothing open. Each row has `auto` and `active`, then how many tasks sit in each of `me`, `blocked`, `review`, `running` and `later`, how many pull requests wait in `asked` and `prs`, and how many of yours are `open`. `me` also counts your PRs that no task links. A project with only pull requests gets a row too, and so does `Others` when it has open ones. On a narrow screen the headers shorten to `auto act` and `me blk rev run ltr ask prs opn`. On a narrower one, such as a phone, each project takes two lines: the name with `auto` and `act`, then the counts. `Enter` opens the selected project. On `Others` with no tasks and no pull requests to review, it opens the link list for `Others`. `Esc` does nothing.
 - **Project.** The project's tasks under those same headings, each with its blockers, `waiting`, follow-ups and PR reasons written below the title. Your PRs that no task links follow the tasks under `me`. The pull requests to review come last, under `asked` and then `prs`. `Enter` opens the selected task or pull request. `Esc` goes back to the overview with the project still selected.
 - **Task detail.** The full task, where `f` and `u` act on the selected follow-up or blocker. `Enter` starts again on the first one. `Esc` goes back to the project with the task still selected.
 - **PR detail.** The title, repo, author, age and URL of a pull request. For one of yours, the title, repo, reason and URL. `Esc` goes back to the project with it still selected.
+- **Link list.** Your open pull requests with their URLs. `o` in the overview lists all of them. `o` in a project, task detail or PR detail lists that project's. `Esc` or `o` goes back to where you were. `Enter` does nothing.
 
 A task counts under the first bucket that fits: `me` when it needs you, then `blocked`, `review` (status `pending`), `running` (status `ongoing`) and `later`. A task that links a PR of yours from `mine` is under `me`.
 
-The refresh keeps the level, the project and the selected task or pull request. If it leaves the project, the one now in its place is selected. A project with nothing left stays open and says `no tasks`. The overview opens only if the project is gone from the table.
+The refresh keeps the level, the project and the selected task or pull request. If it leaves the project, the one now in its place is selected. A project with nothing left stays open and says `no tasks`. The overview opens only if the project is gone from the table. In the link list, the refresh also keeps which project the list is for and the selected pull request. If that one is gone, the one now in its place is selected.
 
 Worklog reads `tasks projects` on start and on `r`, not every 5 seconds. `a` and `c` read it too. A project you add shows after one of these. If that read fails, the tasks still show and refresh, the last projects stay, and the status line says what failed until a read works.
 
-`d` and `w` need a selected task, and `c` a selected task or pull request. In the overview they say `select a task first`. `a` works on every level.
+`d` and `w` need a selected task, and `c` a selected task or pull request. In the overview they say `select a task first`. `a` and `r` work on every level and in the link list. In the link list, `d`, `w`, `f`, `u` and `c` say to go back first.
 
 `d`, `w`, `f` and `u` refuse on a pull request.
 
 | Key | Action |
 |---|---|
-| `j` / `k`, down / up | Move the selection over projects, over the open project's tasks and pull requests, or over a task's blockers and follow-ups |
+| `j` / `k`, down / up | Move the selection over projects, over the open project's tasks and pull requests, over a task's blockers and follow-ups, or over the link list |
 | `Enter` | Open the selected project, or the detail of the selected task or pull request |
-| `Esc` | Go up one level, or cancel a prompt |
+| `Esc` | Go up one level, close the link list, or cancel a prompt |
+| `o` | Open or close the list of your open pull requests |
 | `r` | Re-read the projects and the list now (only the list also re-reads every 5 seconds) |
 | `d` | Mark a `todo` task done, after `y` |
 | `f` | Mark the selected follow-up done, after `y` |
